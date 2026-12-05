@@ -317,12 +317,16 @@ impl Graph {
         paths.sort();
         let mut graph = Self::default();
         for path in paths {
+            // Dot files are never records. Editors and file systems leave them
+            // beside records, such as Emacs `.#record.md` locks and macOS
+            // `._record.md` metadata.
             if path
                 .extension()
                 .is_none_or(|ext| !ext.eq_ignore_ascii_case("md"))
-                || path
-                    .file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("README.md"))
+                || path.file_name().is_some_and(|name| {
+                    name.eq_ignore_ascii_case("README.md")
+                        || name.as_encoded_bytes().starts_with(b".")
+                })
             {
                 continue;
             }

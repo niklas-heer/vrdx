@@ -4,7 +4,7 @@
 
 ## Collections and filenames
 
-The default directory is `decisions/`, relative to the working directory. `new` creates it when needed; collection queries report a missing directory. `guide` and `prompt` work without a collection. Use `--dir PATH` before or after any command to select another collection. Every direct `.md` child is a decision except `README.md`. Subdirectories are not scanned; symlink candidates are reported as errors. Unrecognized legacy files produce diagnostics rather than disappearing from results.
+The default directory is `decisions/`, relative to the working directory. `new` creates it when needed; collection queries report a missing directory. `guide` and `prompt` work without a collection. Use `--dir PATH` before or after any command to select another collection. Every direct `.md` child is a decision except `README.md` and names starting with a dot, such as the lock and metadata files that editors and macOS leave beside a record. Subdirectories are not scanned; symlink candidates are reported as errors. Unrecognized legacy files produce diagnostics rather than disappearing from results.
 
 New decisions default to `proposed` and today's UTC date. Use `--date YYYY-MM-DD`, `--status accepted` or another lifecycle state, repeat `--tag`, and optionally supply `--body-file PATH`. Edit the resulting Markdown with your preferred editor to develop the reasoning, change status, or add relationships. Only the explicit `fmt` command rewrites existing metadata formatting; it preserves the exact body. Commit changes normally with Git.
 

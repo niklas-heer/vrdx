@@ -572,3 +572,31 @@ fn long_history_rebuilds_after_every_rename_and_rejects_introduced_cycle() {
     fixture(root.path(), "renamed-127.md", &last, "Repaired");
     success(root.path(), &["validate"]);
 }
+
+#[test]
+fn dot_files_beside_records_are_not_part_of_the_collection() {
+    let root = TempDir::new().unwrap();
+    fixture(root.path(), "record.md", &metadata(A, Status::Accepted), "");
+    // macOS metadata companion: binary data with a Markdown name.
+    fs::write(root.path().join("._record.md"), [0, 5, 22, 7, 255]).unwrap();
+    // Emacs lock file: a symlink to a target that does not exist.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("user@host.1234:5678", root.path().join(".#record.md")).unwrap();
+    // An unfinished copy that would otherwise duplicate the identity.
+    fixture(
+        root.path(),
+        ".record.md",
+        &metadata(A, Status::Accepted),
+        "",
+    );
+
+    assert_eq!(success(root.path(), &["validate"])["findings"], json!([]));
+    let listed = success(root.path(), &["list"]);
+    assert_eq!(listed["decisions"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["decisions"][0]["file"], "record.md");
+    success(root.path(), &["fmt"]);
+    assert_eq!(
+        fs::read(root.path().join("._record.md")).unwrap(),
+        [0, 5, 22, 7, 255]
+    );
+}
