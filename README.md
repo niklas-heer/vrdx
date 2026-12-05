@@ -42,6 +42,25 @@ This installs the native executable; no Rust toolchain is needed. On macOS,
 use macOS 15 or newer. Linux binaries target Ubuntu 24.04 or compatible systems
 with glibc 2.39 or newer. Both Apple/ARM and Intel/AMD processors are supported.
 
+On Arch Linux or Omarchy, set up the signed
+[`[nheer]` pacman repository](https://github.com/niklas-heer/arch-repo) once:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/install-repo.sh
+sudo bash install-repo.sh
+```
+
+Then install vrdx with the command for your system:
+
+```sh
+omarchy pkg add vrdx    # Omarchy
+sudo pacman -S vrdx     # Arch Linux
+```
+
+Packages and the repository database are GPG-signed (`x86_64`). See
+[niklas-heer/arch-repo](https://github.com/niklas-heer/arch-repo) for manual setup and
+key fingerprint verification.
+
 With [Nix](https://nixos.org) flakes on Linux or Apple Silicon macOS, build and
 install the latest `main` from source:
 
