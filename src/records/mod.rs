@@ -655,7 +655,15 @@ pub fn create(directory: &Path, metadata: Metadata, body: &str) -> Result<Decisi
     );
     let source = source(&metadata, body)?;
     fs::create_dir_all(directory)?;
-    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    let mut staged = tempfile::Builder::new();
+    // Temporary files default to owner-only access. A record is an ordinary
+    // project file, so request the usual mode and let the umask narrow it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staged.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut temp = staged.tempfile_in(directory)?;
     temp.write_all(source.as_bytes())?;
     temp.as_file().sync_all()?;
     temp.persist_noclobber(directory.join(&file))

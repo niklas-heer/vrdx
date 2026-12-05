@@ -180,6 +180,60 @@ fn bounded_json_input_rejects_wrong_types_null_and_invalid_encoding() {
     }
 }
 
+/// Runs vrdx under a umask, which safe Rust cannot set for a child directly.
+#[cfg(unix)]
+fn run_with_umask(root: &Path, umask: &str, args: &[&str]) {
+    let output = Command::new("sh")
+        .args(["-c", "umask \"$1\" && shift && exec \"$@\"", "sh", umask])
+        .arg(binary())
+        .args(args)
+        .current_dir(root)
+        .env("VISUAL", "true")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn new_records_follow_the_umask_and_formatting_keeps_existing_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for (umask, expected) in [("022", 0o644), ("002", 0o664), ("077", 0o600)] {
+        for args in [&["new", "Shared"][..], &["new", "Edited", "--edit"]] {
+            let root = TempDir::new().unwrap();
+            run_with_umask(root.path(), umask, args);
+            let path = fs::read_dir(root.path().join("decisions"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            assert_eq!(mode(&path), expected, "umask {umask}: {args:?}");
+        }
+    }
+    let root = TempDir::new().unwrap();
+    run_with_umask(root.path(), "022", &["new", "Existing"]);
+    let path = fs::read_dir(root.path().join("decisions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+    let unformatted = fs::read_to_string(&path)
+        .unwrap()
+        .replace("title = ", "title=");
+    fs::write(&path, &unformatted).unwrap();
+    run_with_umask(root.path(), "077", &["fmt"]);
+    assert_ne!(fs::read_to_string(&path).unwrap(), unformatted);
+    assert_eq!(mode(&path), 0o664);
+}
+
 #[test]
 fn formatting_is_idempotent_and_preserves_body_comments_identity_and_permissions() {
     let root = TempDir::new().unwrap();
