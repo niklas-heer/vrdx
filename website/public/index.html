@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>vrdx | Engineering decisions in Markdown</title>
+    <meta
+      name="description"
+      content="Keep the decision and the why in plain Markdown files. Explore a live decision graph, follow replacement chains, and inspect the source files in your browser."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f7f7f0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#161e1b" media="(prefers-color-scheme: dark)" />
+    <link rel="canonical" href="https://vrdx.nheer.io/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://vrdx.nheer.io/" />
+    <meta property="og:title" content="vrdx: engineering decisions in Markdown" />
+    <meta
+      property="og:description"
+      content="A Rust CLI and local dashboard for engineering decisions stored as plain Markdown files. Explore a sample decision graph in your browser."
+    />
+    <meta property="og:image" content="https://vrdx.nheer.io/social.png" />
+    <meta
+      property="og:image:alt"
+      content="The vrdx decision map showing a replacement chain from Redis sessions to signed cookies to revocable sessions alongside the Markdown source."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" type="module"></script>
+  </head>
+  <body data-version="{{version}}">
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/logo.svg" alt="" width="34" height="34" />
+          <span>vrdx<span class="brand-dot">.</span></span>
+        </a>
+        <nav aria-label="Main">
+          <a href="#demo">Demo</a>
+          <a href="#video">Video</a>
+          <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/format.md" data-count="github">Docs</a>
+          <a href="https://github.com/niklas-heer/vrdx" data-count="github">GitHub</a>
+          <a href="https://nheer.io/?v=1">More projects</a>
+          <a class="button" href="#install">Install</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <div class="wrap hero-grid">
+          <div>
+            <p class="eyebrow">ENGINEERING DECISIONS IN MARKDOWN</p>
+            <h1>Keep the decision. Keep the <em>why.</em></h1>
+            <p class="lead">
+              Decisions outlive the conversations that produced them. vrdx keeps the choice,
+              trade-offs and replacement history in plain Markdown files that people and coding
+              agents read together.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="#demo">Explore the decision graph</a>
+              <a class="button-ghost" href="#video">Watch 50-second video</a>
+            </div>
+          </div>
+          <aside class="hero-facts" aria-label="Key facts">
+            <dl>
+              <div>
+                <dt>Source of truth</dt>
+                <dd>Plain <code>.md</code> files in Git, rebuilt into an in-memory graph.</dd>
+              </div>
+              <div>
+                <dt>Stable links</dt>
+                <dd>A 26-character ULID in metadata survives file renames.</dd>
+              </div>
+              <div>
+                <dt>Runtime</dt>
+                <dd>One native Rust binary (v{{version}}). No database or account.</dd>
+              </div>
+            </dl>
+          </aside>
+        </div>
+      </section>
+
+      <section class="demo-section" id="demo" aria-labelledby="demo-title">
+        <div class="wrap">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">INTERACTIVE DECISION ATLAS</p>
+              <h2 id="demo-title">Trace an old choice to its current reason.</h2>
+            </div>
+            <div class="demo-meta-controls">
+              <label class="theme-control">
+                <span>Theme</span>
+                <select id="theme" aria-label="Color theme">
+                  <option value="system">System</option>
+                  <option value="light">Light</option>
+                  <option value="dark">Dark</option>
+                </select>
+              </label>
+              <button type="button" id="reset-demo" class="button-subtle">Reset demo</button>
+            </div>
+          </div>
+
+          <div class="atlas-shell">
+            <div class="atlas-guide">
+              <p id="guide-prompt">
+                Start at <strong>Store sessions in Redis</strong> (2025, superseded), follow its
+                replacement chain to the current 2026 policy, or inspect the exact Markdown file.
+              </p>
+              <div class="guide-actions">
+                <button type="button" id="start-chain" class="button-subtle">
+                  Jump to Redis (2025)
+                </button>
+                <span class="atlas-stats" id="atlas-stats" aria-live="polite">7 decisions</span>
+              </div>
+            </div>
+
+            <div class="atlas-filters" aria-label="Filter sample decisions">
+              <div class="filter-row">
+                <div id="status-filters" class="pill-group" role="group" aria-label="Filter by status"></div>
+                <label class="search-box">
+                  <span class="search-icon" aria-hidden="true">⌕</span>
+                  <input
+                    id="search"
+                    type="search"
+                    autocomplete="off"
+                    placeholder="Search titles, why, tags, or ID…"
+                    aria-label="Search decisions"
+                  />
+                  <kbd aria-hidden="true">/</kbd>
+                </label>
+              </div>
+              <div class="filter-row tags-row">
+                <span class="filter-label">Topics</span>
+                <div id="tag-filters" class="tag-group" role="group" aria-label="Filter by topic"></div>
+                <button type="button" id="clear-filters" class="link-button" hidden>
+                  Clear filters
+                </button>
+              </div>
+            </div>
+
+            <div class="atlas-workspace">
+              <div class="map-column">
+                <div class="map-bar">
+                  <span id="map-caption">All 7 decisions · 6 connections</span>
+                  <div class="edge-legend" aria-label="Relationship types">
+                    <span class="line-key supersedes">Supersedes</span>
+                    <span class="line-key depends_on">Depends on</span>
+                    <span class="line-key related_to">Related to</span>
+                  </div>
+                </div>
+
+                <div
+                  id="map-canvas"
+                  class="map-canvas"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Decision relationship map"
+                  aria-describedby="map-keys-help"
+                >
+                  <div id="graph" class="graph"></div>
+                  <div id="graph-empty" class="graph-empty" hidden>
+                    <p>No decisions match these filters.</p>
+                    <button type="button" id="empty-clear" class="button-subtle">Clear filters</button>
+                  </div>
+                  <noscript>
+                    <p class="noscript-note">
+                      The interactive decision map needs JavaScript. Watch the video below or run
+                      <code>vrdx dashboard</code> locally.
+                    </p>
+                  </noscript>
+                </div>
+
+                <div class="map-footer">
+                  <div id="status-legend" class="status-legend" aria-label="Lifecycle statuses"></div>
+                  <p id="map-keys-help" class="keys-hint">
+                    Keys: <kbd>j</kbd>/<kbd>k</kbd> move, <kbd>f</kbd> follow replacement,
+                    <kbd>s</kbd> source Markdown, <kbd>/</kbd> search.
+                  </p>
+                </div>
+              </div>
+
+              <section class="inspector-column" aria-labelledby="inspector-title">
+                <div class="inspector-top">
+                  <div id="inspector-badge-row" class="inspector-badge-row"></div>
+                  <div class="view-tabs" role="tablist" aria-label="Decision view">
+                    <button
+                      type="button"
+                      id="tab-decision"
+                      role="tab"
+                      aria-selected="true"
+                      aria-controls="panel-decision"
+                    >
+                      Decision
+                    </button>
+                    <button
+                      type="button"
+                      id="tab-source"
+                      role="tab"
+                      aria-selected="false"
+                      aria-controls="panel-source"
+                    >
+                      Source .md
+                    </button>
+                  </div>
+                </div>
+
+                <div class="inspector-header">
+                  <h3 id="inspector-title">Store sessions in Redis</h3>
+                  <p id="inspector-file" class="inspector-file"></p>
+                  <div id="inspector-tags" class="inspector-tags"></div>
+                </div>
+
+                <div id="panel-decision" class="inspector-panel" role="tabpanel" aria-labelledby="tab-decision">
+                  <div id="chain-box" class="chain-box" hidden>
+                    <div class="chain-head">
+                      <span class="chain-label">Replacement chain</span>
+                      <span id="chain-step-count" class="chain-step-count"></span>
+                    </div>
+                    <ol id="chain-steps" class="chain-steps"></ol>
+                    <div id="chain-actions" class="chain-actions"></div>
+                  </div>
+                  <div id="inspector-body" class="markdown"></div>
+                  <div class="connections-block">
+                    <h4>Connected decisions</h4>
+                    <div id="inspector-relations" class="relations-list"></div>
+                  </div>
+                </div>
+
+                <div id="panel-source" class="inspector-panel" role="tabpanel" aria-labelledby="tab-source" hidden>
+                  <div class="source-bar">
+                    <span id="source-path" class="source-path"></span>
+                    <span class="source-note">Verified with <code>vrdx validate</code></span>
+                  </div>
+                  <pre id="source-code" class="source-code" tabindex="0" aria-label="Raw Markdown source file"></pre>
+                  <p class="source-caption">
+                    Edit this file in your editor and review it in Git. Rename the file freely; the
+                    ULID in <code>+++</code> metadata keeps every relationship intact.
+                  </p>
+                </div>
+              </section>
+            </div>
+
+            <p id="demo-status" class="sr" role="status" aria-live="polite"></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="workflow-band" aria-labelledby="workflow-title">
+        <div class="wrap workflow-grid">
+          <div class="workflow-copy">
+            <p class="eyebrow">CLI AND AI EVIDENCE</p>
+            <h2 id="workflow-title">Same Markdown files for people and coding agents.</h2>
+            <p>
+              Run <code>vrdx init</code> once per repository to install the bundled agent skill.
+              Before a consequential change, an agent queries <code>vrdx context --json</code> and
+              receives matching records, their neighbors and complete replacement chains with explicit
+              <code>applies</code> flags.
+            </p>
+            <ul class="pillar-list">
+              <li>
+                <strong>No drift or database.</strong> The graph is rebuilt in memory from
+                <code>decisions/*.md</code> on every command.
+              </li>
+              <li>
+                <strong>Deterministic validation.</strong> <code>vrdx validate</code> catches broken
+                references, conflicting replacements and cycles in CI.
+              </li>
+              <li>
+                <strong>Portable history.</strong> Every record stays readable in any text editor or
+                pull request years from now.
+              </li>
+            </ul>
+            <div class="docs-links">
+              <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/format.md" data-count="github">
+                File format &amp; JSON contract
+              </a>
+              <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/ai-guide.md" data-count="github">
+                AI writing &amp; retrieval guide
+              </a>
+            </div>
+          </div>
+
+          <div class="terminal-card">
+            <div class="terminal-bar">
+              <span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span>orders-api/decisions</span>
+            </div>
+            <pre class="terminal-code" tabindex="0" aria-label="Example vrdx CLI output"><span class="t-prompt">$</span> vrdx chain 01JNG
+2025-03-04 <span class="t-sup">[superseded]</span> Store sessions in Redis
+2025-11-12 <span class="t-sup">[superseded]</span> Sign sessions into cookies
+2026-04-18 <span class="t-acc">[accepted]</span>   Split short-lived tokens and revocable sessions
+
+<span class="t-prompt">$</span> vrdx context "How do we handle sessions?" --tag sessions --json \
+    | jq -c '.data.decisions[] | {title, status, applies}'
+{"title":"Store sessions in Redis","status":"superseded","applies":false}
+{"title":"Use Postgres for orders","status":"accepted","applies":true}
+{"title":"Sign sessions into cookies","status":"superseded","applies":false}
+{"title":"Split short-lived tokens and revocable sessions","status":"accepted","applies":true}</pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="video-section" id="video" aria-labelledby="video-title">
+        <div class="wrap">
+          <div class="video-head">
+            <div>
+              <p class="eyebrow">WALKTHROUGH</p>
+              <h2 id="video-title">See vrdx in 50 seconds.</h2>
+            </div>
+            <p class="video-copy">
+              A short tour of the Markdown files, replacement chains, JSON context for coding
+              agents, and the bundled local dashboard.
+            </p>
+          </div>
+          <figure class="video-frame">
+            <video
+              id="promo-video"
+              controls
+              preload="metadata"
+              playsinline
+              poster="/promo-poster.png"
+              width="1920"
+              height="1080"
+            >
+              <source src="/promo.mp4" type="video/mp4" />
+              <p>
+                Your browser cannot play MP4 video inline.
+                <a href="/promo.mp4">Download the 50-second vrdx video</a>.
+              </p>
+            </video>
+          </figure>
+        </div>
+      </section>
+
+      <section class="install-section" id="install" aria-labelledby="install-title">
+        <div class="wrap">
+          <div class="install-head">
+            <p class="eyebrow">GET STARTED</p>
+            <h2 id="install-title">Install vrdx</h2>
+            <p class="lead-small">
+              One native Rust binary for macOS and Linux. No database, account, or runtime needed.
+            </p>
+          </div>
+
+          <div class="install-grid">
+            <div class="install-card">
+              <h3>macOS and Linux with Homebrew</h3>
+              <div class="command">
+                <pre tabindex="0" aria-label="Homebrew install command">brew install niklas-heer/tap/vrdx</pre>
+                <button type="button" data-copy>Copy</button>
+              </div>
+              <p>Installs the native binary for Apple Silicon, Intel macOS, and x86_64/ARM64 Linux.</p>
+            </div>
+
+            <div class="install-card">
+              <h3>Nix flakes</h3>
+              <div class="command">
+                <pre tabindex="0" aria-label="Nix install command">nix profile add github:niklas-heer/vrdx</pre>
+                <button type="button" data-copy>Copy</button>
+              </div>
+              <p>Builds and installs the latest main branch on Linux or Apple Silicon macOS.</p>
+            </div>
+
+            <div class="install-card">
+              <h3>Arch Linux and Omarchy</h3>
+              <div class="command">
+                <pre tabindex="0" aria-label="Arch Linux install command">sudo pacman -S vrdx</pre>
+                <button type="button" data-copy>Copy</button>
+              </div>
+              <p>
+                After adding the signed
+                <a href="https://github.com/niklas-heer/arch-repo" data-count="github">[nheer] pacman repository</a>.
+                On Omarchy, run <code>omarchy pkg add vrdx</code>.
+              </p>
+            </div>
+
+            <div class="install-card">
+              <h3>Standalone binaries and source</h3>
+              <p>
+                Download prebuilt archives with <code>SHA256SUMS</code> from
+                <a href="https://github.com/niklas-heer/vrdx/releases/latest" data-count="install">GitHub Releases</a>,
+                read
+                <a href="https://github.com/niklas-heer/vrdx/releases/tag/v{{version}}" data-count="install">what is new in v{{version}}</a>,
+                or
+                <a href="https://github.com/niklas-heer/vrdx#start-here" data-count="github">build from source</a>.
+              </p>
+            </div>
+          </div>
+
+          <p class="install-after">
+            Then run <code>vrdx new "Use a local cache"</code>, <code>vrdx validate</code>, and
+            <code>vrdx dashboard</code> in any repository.
+          </p>
+          <p id="copied" class="sr" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap footer-inner">
+        <nav aria-label="Footer">
+          <a href="https://nheer.io/?v=1">More projects at nheer.io</a>
+          <a href="https://github.com/niklas-heer/vrdx" data-count="github">GitHub</a>
+          <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/format.md" data-count="github">File format</a>
+          <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/ai-guide.md" data-count="github">AI guide</a>
+          <a href="https://github.com/niklas-heer/vrdx/blob/main/LICENSE" data-count="github">MIT license</a>
+          <a href="https://nheer.com/imprint/">Imprint</a>
+        </nav>
+        <p class="footer-author">Built by <a href="https://nheer.com/">Niklas Heer</a>.</p>
+        <p class="footer-privacy">
+          This site keeps daily totals of seven actions: page loads, exploring or filtering the
+          graph, following a replacement chain, viewing source Markdown, copying or opening install
+          links, clicking GitHub or docs links, and playing the video. Everything stays in this tab.
+          There are no cookies or visitor IDs, and Do Not Track and Global Privacy Control turn
+          counting off.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

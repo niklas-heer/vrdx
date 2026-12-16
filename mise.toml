@@ -111,3 +111,17 @@ run = [
   "npm run render",
   "npm run poster",
 ]
+
+[tasks.site]
+description = "Build the standalone website in dist/website (Node.js 22+)"
+run = "node website/build.mjs"
+
+[tasks."test-site"]
+description = "Run website unit, Worker, vrdx parity and browser tests (setup in website/README.md)"
+depends = ["site"]
+run = ["node --test website/unit.test.mjs", "node website/browser.test.cjs"]
+
+[tasks."deploy-site"]
+description = "Publish vrdx.nheer.io with Cloudflare Wrangler (needs COUNTER_SERVICE)"
+depends = ["site"]
+run = ["node website/config.mjs", "npx --yes wrangler@4.171.0 deploy --config website/.wrangler/production.json"]
