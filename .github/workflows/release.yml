@@ -53,6 +53,7 @@ jobs:
           cd "$smoke_dir"
           "$release_binary" --help >/dev/null
           "$release_binary" --version
+          docker run --rm --network none -v "$release_binary:/vrdx:ro" debian:12-slim /vrdx --version
           "$release_binary" --dir "$smoke_dir/collection" new "Verify the release archive" --tag release
           "$release_binary" --dir "$smoke_dir/collection" validate
           "$release_binary" --dir "$smoke_dir/collection" context "How is the release verified?" --json >/dev/null

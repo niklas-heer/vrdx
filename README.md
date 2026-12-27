@@ -39,8 +39,8 @@ brew install niklas-heer/tap/vrdx
 ```
 
 This installs the native executable; no Rust toolchain is needed. On macOS,
-use macOS 15 or newer. Linux binaries target Ubuntu 24.04 or compatible systems
-with glibc 2.39 or newer. Both Apple/ARM and Intel/AMD processors are supported.
+use macOS 15 or newer. Linux binaries need glibc 2.28 or newer, for example
+Debian 10, Ubuntu 20.04 or RHEL 8. Both Apple/ARM and Intel/AMD processors are supported.
 
 On Arch Linux or Omarchy, set up the signed
 [`[nheer]` pacman repository](https://github.com/niklas-heer/arch-repo) once:

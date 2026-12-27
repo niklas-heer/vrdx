@@ -61,7 +61,7 @@ type VrdxCi {
       .withDirectory("/src", source)
       .withMountedCache("/usr/local/cargo/registry", cacheVolume("vrdx-cargo-registry"))
       .withMountedCache("/usr/local/cargo/git", cacheVolume("vrdx-cargo-git"))
-      .withExec(["cargo", "build", "--locked", "--release", "--target", target])
+      .withExec(["sh", "scripts/build-linux.sh", target])
       .withExec(["mise", "run", "package-release", "--", target])
       .directory("/src/dist")
   }
