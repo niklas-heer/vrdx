@@ -6,8 +6,13 @@ use std::{
     collections::BTreeMap,
     io::{self, Write},
     path::Path,
+    sync::{Arc, mpsc},
+    thread,
 };
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+/// Requests answered at the same time, so one slow reader does not hold up others.
+const WORKERS: usize = 4;
 
 fn envelope(result: Result<Value, Error>) -> (u16, String) {
     match result {
@@ -34,12 +39,17 @@ fn project_root(directory: &Path) -> &Path {
             .is_some_and(|name| names.iter().any(|expected| name == *expected))
     };
     // The usual layout names its project directly, also inside a monorepo.
-    if !is_named(directory, &["decisions"])
-        && let Some(root) = directory
+    if !is_named(directory, &["decisions"]) {
+        if let Some(root) = directory
             .ancestors()
             .find(|path| path.join(".git").exists())
-    {
-        return root;
+        {
+            return root;
+        }
+        // Nothing says that the parent of any other folder is a project.
+        if !is_named(directory, &["adr", "adrs"]) {
+            return directory;
+        }
     }
     directory
         .ancestors()
@@ -50,7 +60,7 @@ fn project_root(directory: &Path) -> &Path {
 
 /// Name the collection and the command that reaches it from the terminal where
 /// the dashboard was started.
-fn describe(directory: &Path) -> Value {
+fn describe(directory: &Path) -> Result<Value, Error> {
     let root = project_root(directory);
     let name = root
         .file_name()
@@ -77,11 +87,10 @@ fn describe(directory: &Path) -> Value {
             } else {
                 &reachable
             };
-            let quoted = shlex::try_quote(reachable).unwrap_or_else(|_| reachable.into());
-            format!("vrdx --dir {quoted}")
+            format!("vrdx {}", super::authoring::dir_flag(reachable)?)
         }
     };
-    json!({"name":name,"path":path,"command":command})
+    Ok(json!({"name":name,"path":path,"command":command}))
 }
 
 fn record(directory: &Path, id: &str) -> Result<Value, Error> {
@@ -120,16 +129,21 @@ fn api(directory: &Path, collection: &Value, url: &str) -> Result<Value, Error> 
 }
 
 fn trusted(request: &Request, port: u16) -> bool {
-    let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-    let host_ok = request.headers().iter().any(|header| {
-        header.field.equiv("Host") && hosts.iter().any(|host| host == header.value.as_str())
-    });
-    host_ok
+    let mut hosts = request
+        .headers()
+        .iter()
+        .filter(|header| header.field.equiv("Host"))
+        .map(|header| header.value.as_str());
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return false;
+    };
+    let origin = format!("http://{host}");
+    ["127.0.0.1", "localhost"]
+        .iter()
+        .any(|name| host.eq_ignore_ascii_case(&format!("{name}:{port}")))
         && request.headers().iter().all(|header| {
             if header.field.equiv("Origin") {
-                hosts
-                    .iter()
-                    .any(|host| header.value.as_str() == format!("http://{host}"))
+                header.value.as_str().eq_ignore_ascii_case(&origin)
             } else if header.field.equiv("Sec-Fetch-Site") {
                 matches!(header.value.as_str(), "same-origin" | "none")
             } else {
@@ -225,7 +239,7 @@ pub(super) fn serve(directory: &Path, port: u16, json_output: bool) -> Result<()
     // Fail before announcing a URL if the directory cannot be read. Requests read
     // the records, and invalid ones are still browsable with visible findings.
     std::fs::read_dir(&directory)?;
-    let collection = describe(&directory);
+    let collection = describe(&directory)?;
     let server =
         Server::http(("127.0.0.1", port)).map_err(|error| Error::bind(port, error.as_ref()))?;
     let address = server
@@ -246,8 +260,26 @@ pub(super) fn serve(directory: &Path, port: u16, json_output: bool) -> Result<()
         writeln!(stdout, "{startup}")?;
         stdout.flush()?;
     }
-    loop {
-        let request = server.recv()?;
-        handle(request, &directory, &collection, address.port());
+    let shared = Arc::new((server, directory, collection));
+    let (failed, failure) = mpsc::channel();
+    for _ in 0..WORKERS {
+        let (shared, failed) = (Arc::clone(&shared), failed.clone());
+        thread::Builder::new().spawn(move || {
+            let (server, directory, collection) = &*shared;
+            let error = loop {
+                match server.recv() {
+                    Ok(request) => handle(request, directory, collection, address.port()),
+                    Err(error) => break error,
+                }
+            };
+            let _ = failed.send(error);
+        })?;
     }
+    drop(failed);
+    // Returning ends the process and with it the workers, also those that still
+    // write to a slow reader.
+    Err(failure.recv().map_or_else(
+        |_| Error::new("io", "The dashboard stopped answering requests"),
+        Error::from,
+    ))
 }

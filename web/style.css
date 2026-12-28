@@ -314,6 +314,9 @@ dialog .markdown { font-size: 16px; }
   .brand { min-height: 34px; margin: 0 0 8px; font-size: 25px; gap: 8px; }
   .brand img { width: 28px; height: 28px; }
   .sidebar-section, .sidebar-footer, #no-tags { display: none; }
+  /* A narrow first row has no room for the name beside the status. The heading names the project. */
+  .sidebar { container-type: inline-size; }
+  @container (max-width: 348px) { .brand > span { display: none; } }
   .status-filters, .tag-filters { flex-flow: row nowrap; margin-inline: calc(-1 * var(--gutter)); padding: 3px var(--gutter); overflow-x: auto; scrollbar-width: none; }
   .status-filters { gap: 5px; }
   .tag-filters { margin-top: 4px; }
@@ -346,6 +349,10 @@ dialog .markdown { font-size: 16px; }
   .graph-selection { padding: 18px 16px 24px; }
   .loose { padding: 14px 12px; }
 }
+@media (max-width: 380px) {
+  .sync, .sync-state { gap: 5px; }
+  .theme-control select { padding: 3px 23px 3px 8px; background-position: calc(100% - 13px) 55%, calc(100% - 8px) 55%, 0 0; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .card, .graph-node, .graph-edge { transition: border-color .15s, box-shadow .15s, opacity .15s; }
 }
@@ -361,7 +368,7 @@ dialog .markdown { font-size: 16px; }
   }
   .skip-link, .sidebar, .sync, .controls, .active-filters, .graph-toolbar, .more, .has-selection .graph-scroll, .detail-topbar, .reader-top button, .identity button, [data-part="suggestions"] { display: none !important; }
   main { margin: 0; padding: 0; max-width: none; }
-  body:has(dialog[open]) main, body:has(.has-selection) :is(.topbar, .summary) { display: none; }
+  body:has(dialog[open]) main, body:has(.graph-panel:not([hidden]) .has-selection) :is(.topbar, .summary, main > .notice) { display: none; }
   dialog::backdrop { display: none; }
   dialog[open] { position: absolute; inset: 0 0 auto; width: auto; max-width: none; height: auto; max-height: none; overflow: visible; border: 0; box-shadow: none; }
   .detail-content, .graph-selection { padding: 0; }

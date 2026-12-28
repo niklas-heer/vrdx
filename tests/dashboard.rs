@@ -23,9 +23,13 @@ struct Dashboard {
 }
 impl Dashboard {
     fn start(directory: &Path) -> Self {
+        Self::start_from(Path::new("."), directory)
+    }
+    fn start_from(current: &Path, directory: &Path) -> Self {
         let binary = std::env::var_os("VRDX_TEST_BINARY")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_vrdx").into());
         let child = Command::new(binary)
+            .current_dir(current)
             .arg("--dir")
             .arg(directory)
             .args(["dashboard", "--port", "0", "--json"])
@@ -58,15 +62,22 @@ impl Dashboard {
         server
     }
     fn request(&self, method: &str, path: &str, host: &str, headers: &str) -> String {
+        self.send(method, path, &format!("Host: {host}\r\n{headers}"))
+    }
+    fn connect(&self, method: &str, path: &str, headers: &str) -> TcpStream {
         let mut stream = TcpStream::connect(&self.address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{headers}\r\n"
+            "{method} {path} HTTP/1.1\r\nConnection: close\r\n{headers}\r\n"
         )
         .unwrap();
+        stream
+    }
+    fn send(&self, method: &str, path: &str, headers: &str) -> String {
+        let mut stream = self.connect(method, path, headers);
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
@@ -238,6 +249,69 @@ fn dashboard_bundles_assets_and_restricts_network_and_filesystem_access() {
             .starts_with("HTTP/1.1 404")
     );
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn only_one_matching_host_is_trusted() {
+    let directory = TempDir::new().unwrap();
+    let server = Dashboard::start(directory.path());
+    let address = &server.address;
+    let port = address.rsplit_once(':').unwrap().1;
+    for (headers, status) in [
+        (format!("Host: {address}\r\n"), 200),
+        (format!("Host: LocalHost:{port}\r\n"), 200),
+        (
+            format!("Host: localhost:{port}\r\nOrigin: http://LOCALHOST:{port}\r\n"),
+            200,
+        ),
+        (String::new(), 403),
+        ("Host: localhost\r\n".into(), 403),
+        (format!("Host: {address}\r\nHost: evil.example\r\n"), 403),
+        (format!("Host: evil.example\r\nHost: {address}\r\n"), 403),
+        (format!("Host: {address}\r\nHost: {address}\r\n"), 403),
+        // Both names are local, but a page from one is not the other's origin.
+        (
+            format!("Host: {address}\r\nOrigin: http://localhost:{port}\r\n"),
+            403,
+        ),
+        (
+            format!("Host: {address}\r\nOrigin: https://{address}\r\n"),
+            403,
+        ),
+    ] {
+        let response = server.send("GET", "/api/graph", &headers);
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}")),
+            "{headers}{response}"
+        );
+    }
+}
+
+#[test]
+fn slow_readers_do_not_block_other_requests() {
+    let directory = TempDir::new().unwrap();
+    let text = "A long record. ".repeat(600_000);
+    fs::write(
+        directory.path().join("long.md"),
+        format!("{}{text}\n", record("Long")),
+    )
+    .unwrap();
+    let server = Dashboard::start(directory.path());
+    let host = format!("Host: {}\r\n", server.address);
+    let slow: Vec<TcpStream> = (0..3)
+        .map(|_| {
+            let mut stream = server.connect("GET", "/api/graph", &host);
+            // The answer has started, but it is too large for the socket buffers.
+            stream.read_exact(&mut [0; 1]).unwrap();
+            stream
+        })
+        .collect();
+    assert!(server.get("/").starts_with("HTTP/1.1 200"));
+    // Readers that leave in the middle of an answer free their place.
+    drop(slow);
+    for _ in 0..8 {
+        assert!(server.get("/api/graph").starts_with("HTTP/1.1 200"));
+    }
 }
 
 const OTHER: &str = "01BX5ZZKBKACTAV9WEVGEMMVRZ";
@@ -421,6 +495,10 @@ fn collection_is_named_after_its_project() {
         // A service inside a larger repository keeps its own name.
         ("shop/billing/decisions", "billing", "decisions"),
         ("shop/notes/adr", "shop", "notes/adr"),
+        // Without a repository, only the usual folder names point to a project.
+        ("payments/docs/adr", "payments", "docs/adr"),
+        ("payments/adrs", "payments", "adrs"),
+        ("payments/records", "records", ""),
     ] {
         let directory = root.join(directory);
         fs::create_dir_all(&directory).unwrap();
@@ -433,4 +511,28 @@ fn collection_is_named_after_its_project() {
             format!("vrdx --dir {}", directory.display())
         );
     }
+}
+
+#[test]
+fn first_command_reaches_the_collection_from_the_same_terminal() {
+    let root = TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    for (folder, command) in [
+        ("decisions", "vrdx"),
+        ("docs/adr", "vrdx --dir docs/adr"),
+        ("team notes", "vrdx --dir 'team notes'"),
+        // Without the equals sign, these names would be read as another flag.
+        ("-notes", "vrdx --dir=-notes"),
+        ("--team notes", "vrdx --dir='--team notes'"),
+    ] {
+        let directory = root.join(folder);
+        fs::create_dir_all(&directory).unwrap();
+        let server = Dashboard::start_from(&root, &directory);
+        assert_eq!(server.graph()["data"]["collection"]["command"], command);
+    }
+    let server = Dashboard::start_from(&root.join("-notes"), &root.join("-notes"));
+    assert_eq!(
+        server.graph()["data"]["collection"]["command"],
+        "vrdx --dir ."
+    );
 }

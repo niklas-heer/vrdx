@@ -17,7 +17,14 @@ const engine = process.env.VRDX_TEST_ENGINE;
 const axePath = path.join(website, "axe-core", "axe.min.js");
 const binary = process.env.VRDX_TEST_BINARY || path.join(root, "target", "debug", process.platform === "win32" ? "vrdx.exe" : "vrdx");
 const temporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "vrdx-browser-"));
-const servers = [];
+const processes = [];
+function cleanUp() {
+  for (const child of processes) child.kill();
+  fs.rmSync(temporary, { recursive: true, force: true });
+}
+// Leave nothing behind, also after a crash or Ctrl+C.
+process.on("exit", cleanUp);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(1));
 
 // --- Fixtures ----------------------------------------------------------------
 
@@ -63,7 +70,7 @@ function fillLarge(directory) {
 
 async function serve(directory, options = {}) {
   const child = spawn(binary, ["--dir", directory, "dashboard", "--port", "0", "--json"], { stdio: ["ignore", "pipe", "inherit"], ...options });
-  servers.push(child);
+  processes.push(child);
   const line = await new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", () => reject(new Error("vrdx stopped before it was ready")));
@@ -99,6 +106,7 @@ const refresh = async (page) => {
   await page.waitForTimeout(150);
 };
 const hash = (page) => page.evaluate(() => location.hash);
+const card = (page, number) => page.locator(`#records [data-key="${id(number)}"]`);
 const recordTitle = (page) => page.evaluate(() => document.querySelector("#detail").open ? document.querySelector("#detail-title").textContent : null);
 const readerText = (page, text) => page.locator("#graph-selection .markdown", { hasText: text }).waitFor();
 /** Lines behind unrelated cards, overlapping cards and sideways scroll. */
@@ -251,6 +259,112 @@ const checks = {
     await page.done();
   },
 
+  async "A late answer never replaces newer content"() {
+    const directory = collection("late", fillSmall);
+    const page = await open(await serve(directory));
+    await page.click("#cards-view");
+    // Hold the first answers until the page shows newer ones.
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    const held = [];
+    for (const name of ["record", "suggest"]) await page.route(`**/api/${name}?*`, async (route) => {
+      const response = await route.fetch();
+      held.push(name);
+      await released;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await card(page, 4).click();
+    while (held.length < 2) await page.waitForTimeout(10);
+    write(directory, 4, { title: "Database", tags: ["api"], body: "Rewritten." });
+    write(directory, 6, { title: "Alone", tags: ["other"], body: "Nothing in common." });
+    await refresh(page);
+    const suggestions = page.locator('#detail [data-part="suggestions"]');
+    await page.locator("#detail .markdown", { hasText: "Rewritten." }).waitFor();
+    await suggestions.locator(".relation", { hasText: "Middle" }).waitFor();
+    const late = ["record", "suggest"].map((name) => page.waitForResponse((response) => response.url().includes(`/api/${name}?`)));
+    release();
+    await Promise.all(late);
+    await page.waitForTimeout(100);
+    assert.equal(await page.textContent("#detail .markdown"), "Rewritten.");
+    assert.doesNotMatch(await suggestions.textContent(), /Alone/);
+    await page.click("#close-detail");
+    await card(page, 4).click();
+    assert.equal(await page.textContent("#detail .markdown"), "Rewritten.");
+    await page.done();
+  },
+
+  async "A record that disappears before it loads is explained"() {
+    const directory = collection("vanishing", fillSmall);
+    const page = await open(await serve(directory), { expectErrors: true });
+    const soon = { timeout: 3000 }; // Well before the next regular refresh.
+    await page.click("#cards-view");
+    fs.rmSync(path.join(directory, "r5.md"));
+    await card(page, 5).click();
+    await page.locator("#missing", { hasText: "no longer in this collection" }).waitFor(soon);
+    assert.equal(await recordTitle(page), null);
+    await page.click("#missing button");
+    await page.click("#cards-view");
+
+    fs.renameSync(directory, `${directory}-away`);
+    await card(page, 3).click();
+    await page.locator("#detail .markdown", { hasText: "could not be loaded" }).waitFor(soon);
+    await page.locator("#connection", { hasText: "could not read this collection" }).waitFor({ ...soon, state: "attached" });
+    // The same files are back, so only the open record has to load again.
+    fs.renameSync(`${directory}-away`, directory);
+    await refresh(page);
+    await page.locator("#detail .markdown", { hasText: "New." }).waitFor(soon);
+
+    // The same holds for a record that was read before and is no longer kept.
+    await page.click("#close-detail");
+    await page.evaluate(() => contents.clear());
+    fs.renameSync(directory, `${directory}-away`);
+    await card(page, 3).click();
+    await page.locator("#detail .markdown", { hasText: "could not be loaded" }).waitFor(soon);
+    await page.done();
+  },
+
+  async "Escape twice closes the record and then the selection"({ small }) {
+    const page = await open(small);
+    const openFull = async () => { await node(page, 3).click(); await page.locator(".primary-button", { hasText: "Open full record" }).click(); };
+    await openFull();
+    // Press the second Escape after the dialog closed, but before its close event.
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      observer.observe(document.querySelector("#detail"), { attributeFilter: ["open"] });
+    });
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    assert.deepEqual([await recordTitle(page), await hash(page), await focused(page)], [null, "", id(3)]);
+    await openFull();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    assert.deepEqual([await recordTitle(page), await hash(page), await focused(page)], [null, "", id(3)]);
+    await page.done();
+  },
+
+  async "Loaded records are dropped when they are gone or too many"() {
+    const directory = collection("memory", (target) => { for (let number = 1; number <= 60; number++) write(target, number); });
+    const page = await open(await serve(directory));
+    const kept = () => page.evaluate(() => [...contents.keys()]);
+    await page.evaluate(async (ids) => {
+      for (const key of ids) {
+        openRecord(key);
+        while (!contents.has(key)) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    }, Array.from({ length: 60 }, (_, index) => id(index + 1)));
+    const before = await kept();
+    assert.ok(before.length <= 50 && before.includes(id(60)), `${before.length} records kept`);
+    await page.click("#close-detail");
+    fs.rmSync(path.join(directory, "r59.md"));
+    await refresh(page);
+    assert.equal((await kept()).includes(id(59)), false);
+    await page.done();
+  },
+
   async "Resizing keeps focus and rebuilds only for a new width"({ small }) {
     const page = await open(small);
     await node(page, 3).click();
@@ -326,6 +440,26 @@ const checks = {
     await linked.click("#clear-selection");
     assert.equal(await focused(linked), id(1));
     await linked.done();
+  },
+
+  async "Leaving a linked decision keeps the map bounded"() {
+    // Number 300 has no connections, so it comes after all groups.
+    const server = await serve(collection("deep", (directory) => { fillLarge(directory); write(directory, 300); }));
+    for (const number of [1, 300]) {
+      const page = await open(server, { hash: `#map=${id(number)}` });
+      const keys = () => page.locator(".graph-node").evaluateAll((nodes) => nodes.map((element) => element.dataset.key));
+      await page.click("#clear-selection");
+      const shown = await keys();
+      assert.ok(shown.length <= 225, `${shown.length} cards`);
+      assert.equal(await focused(page), id(number));
+      const [box, pane] = [await node(page, number).boundingBox(), await page.locator("#graph-scroll").boundingBox()];
+      assert.ok(box.y >= pane.y && box.y + box.height <= pane.y + pane.height && box.y + box.height <= 800, `The card is at ${box.y}`);
+      assert.deepEqual(await mapProblems(page), noProblems);
+      await page.click("#show-more");
+      const more = await keys();
+      assert.ok(more.length > shown.length && new Set(more).size === more.length && more.includes(id(number)));
+      await page.done();
+    }
   },
 
   async "Highlighting touches one neighborhood"({ small }) {
@@ -405,6 +539,40 @@ const checks = {
     }
   },
 
+  async "Printing a selected record leaves out page messages"({ invalid }) {
+    const page = await open(invalid);
+    await node(page, 3).click();
+    await readerText(page, "New.");
+    await page.evaluate(() => { for (const name of ["connection", "missing", "notice"]) document.getElementById(name).hidden = false; });
+    await page.emulateMedia({ media: "print" });
+    for (const name of ["#connection", "#missing", "#notice"]) assert.equal(await page.locator(name).isVisible(), false, name);
+    assert.equal(await page.locator("#graph-selection .detail-warning").isVisible(), true);
+    // The list is printed as a whole, also when a decision is still selected on the map.
+    await page.emulateMedia({ media: "screen" });
+    await page.click("#cards-view");
+    await page.emulateMedia({ media: "print" });
+    assert.equal(await page.locator("h1").isVisible(), true);
+    await page.done();
+  },
+
+  async "The status never covers the logo"({ small }) {
+    const page = await open(small);
+    for (const width of [320, 360, 375, 381, 390, 410, 860]) {
+      await page.setViewportSize({ width, height: 700 });
+      for (const text of ["Synced 10:48 AM", "Not up to date", "Not responding"]) {
+        const [logo, status] = await page.evaluate((value) => {
+          document.documentElement.classList.toggle("is-offline", !value.startsWith("Synced"));
+          document.querySelector("#sync-status").textContent = value;
+          return [document.querySelector(".brand").getBoundingClientRect().right, document.querySelector(".sync").getBoundingClientRect().left];
+        }, text);
+        assert.ok(logo + 6 <= status, `${text} at ${width} px: the logo ends at ${logo}, the status starts at ${status}`);
+      }
+      // The name gives way only where it does not fit. A scrollbar can take 20 px.
+      if (width === 320 || width >= 410) assert.equal(await page.locator(".brand > span").isVisible(), width > 320, `name at ${width} px`);
+    }
+    await page.done();
+  },
+
   async "Text and touch targets are large enough"({ small }) {
     const page = await open(small, { width: 390, height: 844 });
     const measure = () => page.evaluate(() => {
@@ -452,7 +620,8 @@ const checks = {
 };
 
 async function run() {
-  browser = await playwright[engine].launch();
+  // Playwright hides scrollbars in Chromium. Many readers have ones that take up space.
+  browser = await playwright[engine].launch(engine === "chromium" ? { ignoreDefaultArgs: ["--hide-scrollbars"] } : {});
   const empty = collection("empty", () => {});
   const [small, large, invalid, nothing] = await Promise.all([
     serve(collection("small", fillSmall)),
@@ -486,6 +655,7 @@ async function runAll() {
   assert.ok(fs.existsSync(binary), `Build vrdx first: ${binary} does not exist`);
   const codes = await Promise.all(engines.map((name) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, VRDX_TEST_ENGINE: name }, stdio: "inherit" });
+    processes.push(child);
     child.once("error", reject);
     child.once("exit", (code) => resolve(code));
   })));
@@ -498,6 +668,5 @@ async function runAll() {
   process.exitCode = 1;
 }).finally(async () => {
   await browser?.close();
-  for (const server of servers) server.kill();
-  fs.rmSync(temporary, { recursive: true, force: true });
+  cleanUp(); // Running servers would keep this process alive.
 });

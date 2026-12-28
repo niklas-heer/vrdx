@@ -31,6 +31,7 @@ const state = {
   known: new Set(), // Every ID seen so far, to tell a removed record from a wrong link.
   limit: pageSize,
   neighborLimit: pageSize,
+  pinned: null, // A record the overview shows first, because its place is beyond the limit.
   origin: null, // Where the overview was when a decision was selected.
   mapWidth: 0,
 };
@@ -201,6 +202,7 @@ function ingest({ graph, valid, collection }) {
     if (edge.from !== edge.to) add(edge.to, { id: edge.from, kind: backward, edge });
   }
   for (const links of state.links.values()) links.sort((a, b) => relationOrder.indexOf(a.kind) - relationOrder.indexOf(b.kind));
+  for (const id of contents.keys()) if (!state.byId.has(id)) contents.delete(id);
 }
 const linksOf = (id) => state.links.get(id) || [];
 let found = { key: "", records: [] };
@@ -221,7 +223,7 @@ const isFiltered = () => !!(state.status || state.tags.size || state.query.trim(
 function filter(change, fallback) {
   change();
   state.limit = pageSize;
-  state.origin = null;
+  state.pinned = state.origin = null;
   state.route = pushRoute({ map: null }) || state.route;
   keepFocus(() => { renderFilters(); render(); }, fallback);
   $("graph-scroll").scrollTop = 0;
@@ -359,29 +361,28 @@ let traced = [];
 
 /** Whole connected groups first, then unconnected records, up to the limit. */
 function visibleGroups(found, limit) {
-  const { groups, loose } = connectedGroups(found, state.links);
+  const pinned = found.find((record) => record.id === state.pinned);
+  const { groups, loose } = connectedGroups(pinned ? [pinned, ...found] : found, state.links);
   const visible = [];
-  let shown = 0;
+  // An unconnected pinned record is shown even when the groups fill the map.
+  const kept = pinned && loose[0] === pinned ? 1 : 0;
+  let shown = kept, complete = true;
   for (const group of groups) {
     const room = limit - shown;
-    if (group.length > room && shown >= limit / 2) return { groups: visible, loose: [], shown };
-    // A huge group is cut, starting from its newest record.
+    if (group.length > room && shown >= limit / 2) { complete = false; break; }
+    // A huge group is cut, starting from its newest or its pinned record.
     const part = group.length > room && group.length > limit * 1.5 ? group.slice(0, room) : group;
     visible.push(part);
     shown += part.length;
-    if (part.length < group.length) return { groups: visible, loose: [], shown };
+    if (part.length < group.length) { complete = false; break; }
   }
-  const rest = loose.slice(0, Math.max(0, limit - shown));
-  return { groups: visible, loose: rest, shown: shown + rest.length };
+  const rest = loose.slice(0, kept + (complete ? Math.max(0, limit - shown) : 0));
+  return { groups: visible, loose: rest, shown: shown - kept + rest.length };
 }
+/** Keep the overview at its size. A record beyond it comes first with its group. */
 function includeInMap(id) {
-  const found = matches();
-  if (!found.some((record) => record.id === id)) return;
-  while (state.limit < found.length) {
-    const { groups, loose } = visibleGroups(found, state.limit);
-    if ([...groups, loose].some((group) => group.some((record) => record.id === id))) return;
-    state.limit += pageSize;
-  }
+  const { groups, loose } = visibleGroups(matches(), state.limit);
+  if (![...groups, loose].some((group) => group.some((record) => record.id === id))) state.pinned = id;
 }
 /** The links between the given records. */
 function edgesBetween(records) {
@@ -390,7 +391,7 @@ function edgesBetween(records) {
   for (const id of ids) for (const { edge } of linksOf(id)) if (edge.from !== edge.to && ids.has(edge.from) && ids.has(edge.to)) edges.add(edge);
   return [...edges];
 }
-function renderMap(found, selected) {
+function renderMap(found, selected, repeated = false) {
   $("graph-workspace").classList.toggle("has-selection", !!selected);
   $("clear-selection").hidden = !selected;
   $("graph-selection").hidden = !selected;
@@ -433,6 +434,8 @@ function renderMap(found, selected) {
   keyed($("loose-nodes"), loose, ({ id }) => id, createNode, (node, record) => updateNode(node, record, {}));
   trace(null);
   if (selected) renderPane(reader, selected.id);
+  // The new height can add or remove the page's scrollbar, which changes the width.
+  if (!repeated && $("graph-scroll").clientWidth !== state.mapWidth) renderMap(found, selected, true);
 }
 function createNode({ id }) {
   const node = button("graph-node", "", () => selectDecision(id));
@@ -542,11 +545,21 @@ function renderPane(pane, id) {
   return changed;
 }
 
-const contents = new Map(); // The latest /api/record answer per record, with its version.
-async function loadContent(pane, changed) {
+const contents = new Map(); // The latest /api/record answers, with their version and request number.
+const contentLimit = 50;
+let requests = 0; // Numbers the requests, because a later one may be answered first.
+function remember(id, answer) {
+  if (contents.get(id)?.request > answer.request || !state.byId.has(id)) return;
+  contents.delete(id);
+  contents.set(id, answer);
+  if (contents.size > contentLimit) contents.delete(contents.keys().next().value);
+}
+async function loadContent(pane, changed, retry = false) {
   const { id } = pane;
   const cached = contents.get(id);
+  pane.failed = false;
   const showContent = (text) => {
+    pane.shown = id;
     const updated = patch(pane.parts.body, `${id} ${text}`, () => {
       const nodes = JSON.parse(text).data.content;
       return nodes.length ? renderNodes(nodes, pane.follow) : [element("p", "muted", "This record has no written reasoning yet.")];
@@ -554,18 +567,30 @@ async function loadContent(pane, changed) {
     if (updated) markScrollable(pane.parts.body);
   };
   if (cached) showContent(cached.text);
-  else if (changed) patch(pane.parts.body, `${id} loading`, () => [element("p", "muted", "Loading…")]);
+  else if (changed) {
+    pane.shown = null;
+    patch(pane.parts.body, `${id} loading`, () => [element("p", "muted", "Loading…")]);
+  }
   if (cached?.version === version) return;
-  const requested = version;
+  const requested = version, request = ++requests;
+  const fail = (reason) => {
+    if (pane.id !== id) return;
+    pane.failed = true;
+    if (pane.shown !== id) patch(pane.parts.body, `${id} failed ${reason}`, () => [element("p", "", "This record could not be loaded."), element("p", "muted", reason)]);
+  };
   try {
     const response = await fetch(`/api/record?id=${encodeURIComponent(id)}`, { cache: "no-store" });
     const text = await response.text();
-    // A record removed in the meantime disappears with the next refresh.
-    if (!response.ok) return;
-    contents.set(id, { text, version: requested });
-    if (pane.id === id) keepFocus(() => showContent(text), () => pane.scroller);
+    if (!response.ok) {
+      fail(response.status === 404 ? "Its file may have been removed, or vrdx could not read it." : JSON.parse(text).error.message);
+      // The collection has changed since the page read it.
+      if (!retry) refreshAgain();
+      return;
+    }
+    remember(id, { text, version: requested, request });
+    if (pane.id === id) keepFocus(() => showContent((contents.get(id) || { text }).text), () => pane.scroller);
   } catch {
-    if (pane.id === id && !cached) patch(pane.parts.body, `${id} failed`, () => [element("p", "muted", "This record could not be loaded.")]);
+    fail("Check that vrdx dashboard is still running in your terminal.");
     setConnection(false);
   }
 }
@@ -573,11 +598,12 @@ async function loadSuggestions(pane, changed) {
   const { id } = pane;
   if (!changed && pane.suggested === version) return;
   pane.suggested = version;
+  const request = pane.suggestionRequest = ++requests;
   if (changed) patch(pane.parts.suggestions, "", () => []);
   try {
     const response = await fetch(`/api/suggest?id=${encodeURIComponent(id)}`, { cache: "no-store" });
     const text = await response.text();
-    if (pane.id !== id) return;
+    if (pane.id !== id || pane.suggestionRequest !== request) return;
     const suggestions = response.ok ? JSON.parse(text).data.suggestions.slice(0, 5).filter((suggestion) => state.byId.has(suggestion.decision.id)) : [];
     keepFocus(() => patch(pane.parts.suggestions, JSON.stringify([id, suggestions]), () => {
       if (!suggestions.length) return [];
@@ -725,6 +751,11 @@ function setConnection(online, error) {
 }
 let snapshot = "";
 let loading = false;
+let again = false;
+/** Refresh now, or once more when the running refresh may have read older files. */
+function refreshAgain() {
+  if (loading) again = true; else void refresh();
+}
 async function refresh() {
   if (loading) return;
   loading = true;
@@ -743,11 +774,13 @@ async function refresh() {
       keepFocus(() => { renderNotice(); renderFilters(); render(); }, () => $("main"));
     }
     setConnection(true);
+    for (const pane of [reader, dialog]) if (pane.failed && state.byId.has(pane.id)) void loadContent(pane, false, true);
   } catch {
     setConnection(false);
   } finally {
     loading = false;
     $("refresh").removeAttribute("aria-busy");
+    if (again) { again = false; void refresh(); }
   }
 }
 
@@ -776,8 +809,9 @@ $("show-more").addEventListener("click", () => {
 });
 $("refresh").addEventListener("click", refresh);
 $("close-detail").addEventListener("click", () => go({ record: null }));
-// The browser closes the dialog itself on Escape. The event arrives late, so the
-// dialog may be open again by then.
+// Escape updates the page before the browser closes the dialog. The close event
+// arrives late: another key may come first, or the dialog may be open again.
+$("detail").addEventListener("cancel", (event) => { if (event.target === $("detail")) go({ record: null }); });
 $("detail").addEventListener("close", () => { if (!$("detail").open && state.byId.has(state.route.record)) go({ record: null }); });
 $("detail").addEventListener("click", (event) => { if (event.target === $("detail") && event.clientX < $("detail").getBoundingClientRect().left) go({ record: null }); });
 history.scrollRestoration = "manual";

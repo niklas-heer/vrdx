@@ -51,7 +51,9 @@ AI context SHALL identify current applicability, historical status, rationale, t
 - **THEN** that record SHALL NOT match
 
 ### Requirement: Local visual decision dashboard
-The CLI SHALL offer a read-only loopback web dashboard generated from the current Markdown collection, with search, lifecycle/tag filtering, relationship graph navigation and full record details. Browser content SHALL treat record data as untrusted text and expose collection findings clearly. The dashboard SHALL name the project the collection belongs to in its heading and page title, so that two dashboards can be told apart.
+The CLI SHALL offer a read-only loopback web dashboard generated from the current Markdown collection, with search, lifecycle/tag filtering, relationship graph navigation and full record details. Browser content SHALL treat record data as untrusted text and expose collection findings clearly. The dashboard SHALL name the project the collection belongs to in its heading and page title, so that two dashboards can be told apart. Outside a Git repository, a folder that is not called `decisions`, `adr` or `adrs` SHALL give the dashboard its own name.
+
+The server SHALL answer only requests with exactly one Host header that names its loopback address and port, and an Origin header SHALL match that host. A client that reads slowly SHALL NOT block other requests.
 
 #### Scenario: Refresh after a Markdown change
 - **WHEN** a user edits a decision in the selected directory and refreshes the dashboard
@@ -65,6 +67,12 @@ The CLI SHALL offer a read-only loopback web dashboard generated from the curren
 #### Scenario: Reading during a change
 - **WHEN** another file changes while a record is open
 - **THEN** the dashboard SHALL keep the reader's scroll position and keyboard focus
+- **AND** a late answer SHALL NOT replace newer content
+
+#### Scenario: Record disappears while it opens
+- **WHEN** a user opens a record and its file or the whole folder is gone before the text arrives
+- **THEN** the page SHALL say so and read the collection again
+- **AND** an open record SHALL load once its file is back
 
 #### Scenario: Stopped server
 - **WHEN** the dashboard command has stopped
@@ -73,6 +81,7 @@ The CLI SHALL offer a read-only loopback web dashboard generated from the curren
 #### Scenario: Empty collection
 - **WHEN** a collection has no records
 - **THEN** the page SHALL show a command that creates the first one in this collection
+- **AND** the command SHALL work from the terminal where the dashboard was started, also for a folder that starts with a dash
 
 ### Requirement: Self-describing AI workflow
 The CLI SHALL provide human and versioned JSON guidance without requiring a collection, including commands, metadata, examples, lifecycle semantics and decision writing style.
@@ -91,7 +100,7 @@ The CLI SHALL suggest potentially related decisions deterministically with obser
 ### Requirement: Graph-first exploration
 The dashboard SHALL open in graph view and retain a records view. Pointer hover and keyboard focus SHALL distinguish the highlighted decision, its direct neighbors and connecting edges. Selecting a decision SHALL show its immediate neighborhood with named relationship directions and access to full reasoning. Context outside current filters SHALL be labeled, and clearing selection SHALL restore the filtered overview at its earlier scroll position and focus the decision the user came from. Isolated decisions SHALL have an explicit empty connection state.
 
-The map SHALL lay out each connected group separately, with replacements above what they replaced, and list unconnected decisions below. Connecting lines SHALL NOT run behind unrelated decisions. Narrow screens SHALL use a single column. The selected decision SHALL be visible at the top of its neighborhood. Large collections SHALL show a bounded number of decisions with a control to show more; a selected decision and its neighbors SHALL always be reachable. Filtering and resizing SHALL keep keyboard focus.
+The map SHALL lay out each connected group separately, with replacements above what they replaced, and list unconnected decisions below. Connecting lines SHALL NOT run behind unrelated decisions. Narrow screens SHALL use a single column. The selected decision SHALL be visible at the top of its neighborhood. Large collections SHALL show a bounded number of decisions with a control to show more; a selected decision and its neighbors SHALL always be reachable. When the overview has no room for the decision the user came from, it SHALL show that decision's group first instead of growing. Filtering and resizing SHALL keep keyboard focus.
 
 #### Scenario: Explore a filtered decision
 - **WHEN** a user selects a decision whose direct neighbor does not match the current filters
@@ -111,7 +120,7 @@ Every map selection, opened record and view change SHALL be one browser history 
 - **THEN** the page SHALL say that the collection has no record with this ID and that its file may be missing or unreadable
 
 ### Requirement: Dashboard appearance
-The dashboard SHALL support light, dark and system appearance, use system preference initially, and remember explicit choices when browser storage is available. Controls, records, graph connections, validation findings and full record details SHALL remain readable and keyboard accessible in both themes, with text contrast of at least WCAG AA. The first paint SHALL already use the chosen theme. Printing SHALL produce the complete open record without navigation or controls.
+The dashboard SHALL support light, dark and system appearance, use system preference initially, and remember explicit choices when browser storage is available. Controls, records, graph connections, validation findings and full record details SHALL remain readable and keyboard accessible in both themes, with text contrast of at least WCAG AA. The first paint SHALL already use the chosen theme. Printing SHALL produce the complete open record without navigation, controls or page messages. A warning inside the record SHALL stay.
 
 #### Scenario: Remember dark appearance
 - **WHEN** a user chooses dark appearance and reloads the page with browser storage available
