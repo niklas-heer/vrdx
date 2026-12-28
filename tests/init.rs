@@ -589,6 +589,26 @@ fn symlinked_folders_inside_the_project_work_only_when_the_skill_is_reachable() 
         );
     }
 
+    // One onboarding file with two paths is written once, when it is created and when it changes.
+    let root = TempDir::new().unwrap();
+    fs::create_dir_all(root.path().join(".agents/skills/vrdx/references")).unwrap();
+    fs::create_dir_all(root.path().join(LINK)).unwrap();
+    symlink(
+        "../../../.agents/skills/vrdx/references",
+        root.path().join(LINK).join("references"),
+    )
+    .unwrap();
+    init(root.path(), &[]);
+    write(
+        root.path(),
+        ONBOARDING,
+        &format!("{BUNDLED_ONBOARDING}\nOld\n"),
+    );
+    init(root.path(), &[]);
+    for path in [ONBOARDING, ".claude/skills/vrdx/references/onboarding.md"] {
+        assert_eq!(read(root.path(), path), BUNDLED_ONBOARDING, "{path}");
+    }
+
     // From shared/ the relative link would point outside the project.
     let root = TempDir::new().unwrap();
     fs::create_dir(root.path().join("shared")).unwrap();

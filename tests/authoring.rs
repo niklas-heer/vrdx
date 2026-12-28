@@ -232,6 +232,13 @@ fn new_records_follow_the_umask_and_formatting_keeps_existing_permissions() {
     run_with_umask(root.path(), "077", &["fmt"]);
     assert_ne!(fs::read_to_string(&path).unwrap(), unformatted);
     assert_eq!(mode(&path), 0o664);
+    // Special bits stay too, although writing to a file clears them.
+    fs::write(&path, &unformatted).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o2775)).unwrap();
+    let special = fs::metadata(&path).unwrap().permissions().mode();
+    run_with_umask(root.path(), "077", &["fmt"]);
+    assert_ne!(fs::read_to_string(&path).unwrap(), unformatted);
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode(), special);
 }
 
 /// Create two records that both need formatting and return their paths in file order.

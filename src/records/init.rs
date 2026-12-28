@@ -521,6 +521,17 @@ fn check_folders(root: &Path, steps: &[Step], dry_run: bool) -> Result<(), Error
     Ok(())
 }
 
+/// Links between the skill folders can give one file two paths. The first step writes it.
+fn write_once(root: &Path, steps: &mut [Step]) -> Result<(), Error> {
+    let mut files = BTreeSet::new();
+    for step in steps.iter_mut().filter(|step| step.write.is_some()) {
+        if !files.insert(resolve(&root.join(&step.path))?) {
+            step.write = None;
+        }
+    }
+    Ok(())
+}
+
 fn apply(root: &Path, step: &Step) -> Result<(), Error> {
     let Some(write) = &step.write else {
         return Ok(());
@@ -605,6 +616,7 @@ pub(super) fn run(collection: &Path, explicit: bool, dry_run: bool) -> Result<Va
     let content = agents_content(current, span.as_ref(), &collection)?;
     steps.push(file_step(&root, AGENTS.into(), agents, content)?);
     let folder = check_collection(&root, &steps, &collection)?;
+    write_once(&root, &mut steps)?;
     check_folders(&root, &steps, dry_run)?;
 
     if !dry_run {

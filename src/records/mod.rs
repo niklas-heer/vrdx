@@ -42,7 +42,14 @@ impl Error {
     /// Explain why the dashboard could not listen on `port`.
     pub(crate) fn bind(port: u16, error: &std::io::Error) -> Self {
         if error.kind() == std::io::ErrorKind::AddrInUse {
-            Self::new("port_in_use", format!("Port {port} is already in use"))
+            let error = Self::new("port_in_use", format!("Port {port} is already in use"));
+            if port == 7879 {
+                error.with_hint(
+                    "Another program uses this port. Try another one: vrdx dashboard --port 7880.",
+                )
+            } else {
+                error
+            }
         } else {
             Self::new("io", error.to_string())
         }
@@ -934,6 +941,8 @@ fn replace(name: &str, path: &Path, original: &str, content: &str) -> Result<(),
         fs::copy(path, &temporary)?;
         file.set_len(0)?;
         file.write_all(content.as_bytes())?;
+        // Writing clears special bits such as set-group-ID.
+        file.set_permissions(fs::metadata(path)?.permissions())?;
         file.sync_all()?;
         if !fs::symlink_metadata(path)?.file_type().is_file()
             || fs::read_to_string(path)? != original
