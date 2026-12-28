@@ -61,9 +61,10 @@ recognises; look for the rest. The goal is one record per past decision.
    fi
    ```
 
-   If it names existing files, give those files in `decisions-import` another name
-   and run it again. The ID is in the header, so renaming is safe. If it fails later,
-   stop and compare both folders. Never overwrite a record.
+   If it names existing files, rename those files in `decisions-import`:
+   add `-2` before `.md`, then run it again. The ID is in the header, so this is
+   safe. Check that `records` in the last reply is the number you expect. If it
+   fails later, stop and compare both folders. Never overwrite a record.
 
 6. Keep the original files unless the user asks to remove them. Report the
    imported count, skipped sources with reasons, and unknown dates or statuses.

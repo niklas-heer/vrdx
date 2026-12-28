@@ -375,7 +375,7 @@ fn a_failed_write_keeps_the_existing_agents_file() {
     let root = TempDir::new().unwrap();
     init(root.path(), &[]);
     let original = format!(
-        "# Project\n\n{}\n{START}\nstale\n{END}\n",
+        "# Project\n\n{}\n{START}\nStale. See `{SKILL}`.\n{END}\n",
         "Keep this line.\n".repeat(200)
     );
     write(root.path(), "AGENTS.md", &original);
@@ -620,6 +620,10 @@ fn unrelated_files_in_the_skill_folders_are_never_overwritten() {
             "---\nname: mine\ndescription: |\n  vrdx-skill: \"1\"\n---\n\nMine.\n",
             "---\nname: mine\nmetadata:\n  note: |\n    vrdx-skill: \"1\"\n---\n\nMine.\n",
             "---\nname: mine\ndescription: |\n  metadata:\n    vrdx-skill: \"1\"\n---\n\nMine.\n",
+            "---\nname: mine\nmetadata:\n  note: \"text\n  vrdx-skill: sample\"\n---\n\nMine.\n",
+            "---\nname: mine\nmetadata:\n  note: {a: b,\n  vrdx-skill: c}\n---\n\nMine.\n",
+            // Another skill may name vrdx in its own metadata.
+            "---\nname: mine\nmetadata:\n  vrdx-skill: \"1\"\n---\n\nMine.\n",
             // The front matter never ends.
             "---\nname: mine\nmetadata:\n  vrdx-skill: \"1\"\n\nMine.\n",
             // The released title alone does not prove anything.
@@ -653,7 +657,10 @@ fn released_and_locally_edited_skill_files_are_upgraded() {
             format!("{BUNDLED_ONBOARDING}\nLocal note.\n"),
         ),
         (
-            RELEASED_SKILL.replace("metadata:\n", "metadata:\n  # Ours\n  owner: Kim\n\n"),
+            RELEASED_SKILL.replace(
+                "  vrdx-skill: \"1\"\n",
+                "  vrdx-skill: \"1\"\n  owner: Kim\n",
+            ),
             format!("\u{feff}{BUNDLED_ONBOARDING}"),
         ),
     ] {
@@ -736,6 +743,9 @@ fn ambiguous_markers_are_refused() {
         format!("- item\n\n  {START}\n  keep\n  {END}\n"),
         format!("<pre>\n{START}\nkeep\n{END}\n</pre>\n"),
         format!("<div>\n{START}\nkeep\n{END}\n</div>\n"),
+        // Content that is not from vrdx, also where HTML looks finished to the parser.
+        format!("{START}\nkeep\n{END}\n"),
+        format!("<details>\n<summary>Example</summary>\n\n{START}\nkeep\n{END}\n\n</details>\n"),
         "Text\n\n<!-- never closed\n".to_owned(),
         format!("```\nnever closed\n{START}\nkeep\n{END}\n"),
         "```\nnever closed\n".to_owned(),
@@ -795,6 +805,11 @@ The full workflow is in `.agents/skills/vrdx/SKILL.md`.\n{END}\n"
         for block in [
             released.clone(),
             released.replace("Before a choice", "Ask Kim first. Before a choice"),
+            released.replace(
+                "Consequential",
+                "Kim keeps notes live in `notes/`. Consequential",
+            ),
+            released.replace("live in", "live\nin"),
             released.replace(&format!("\n{END}"), &format!("\n\n- A note.\n\n{END}")),
         ] {
             let root = TempDir::new().unwrap();
@@ -930,7 +945,7 @@ fn a_plain_rerun_keeps_the_folder_named_in_the_block() {
     write(
         root.path(),
         "AGENTS.md",
-        &format!("{START}\nOur records are in docs/choices.\n{END}\n"),
+        &format!("{START}\nOur records are in docs/choices, see `{SKILL}`.\n{END}\n"),
     );
     let error = refused(root.path(), &[], 3);
     assert!(error["hint"].as_str().unwrap().contains("--dir"), "{error}");
@@ -1097,7 +1112,10 @@ fn onboarding_steps_import_a_legacy_folder() {
             );
             assert_eq!(snapshot(root.path()), before);
         }
-        fs::rename(staging.join(&new_file), staging.join("renamed.md")).unwrap();
+        // The guide says how to choose another name; the record must stay visible.
+        assert!(BUNDLED_ONBOARDING.contains("`-2` before `.md`"));
+        let renamed = new_file.replace(".md", "-2.md");
+        fs::rename(staging.join(&new_file), staging.join(renamed)).unwrap();
         let switched = shell(root.path(), &switch);
         assert_eq!(switched.last().unwrap()["data"]["valid"], true);
         assert_eq!(switched.last().unwrap()["data"]["records"], 3);

@@ -183,7 +183,8 @@ managed path conflicts with an unrelated file.
 
 `init` SHALL check every managed path before its first write. It SHALL replace
 only files vrdx wrote, including locally edited copies: a `SKILL.md` whose closed
-front matter has a `vrdx-skill` key below `metadata`, and an `onboarding.md` that
+front matter starts with `name: vrdx` and has a `vrdx-skill` key as the first entry
+of `metadata`, and an `onboarding.md` that
 starts with the `<!-- vrdx:onboarding -->` line or with the title and opening
 words of the guide in 0.4.0 to 0.4.4. When it is unsure whether content belongs
 to the user, it SHALL report a conflict and change nothing.
@@ -220,6 +221,7 @@ It SHALL report recognised existing ADR directories and a collection directory w
 - **WHEN** marker text appears inside a line of prose or in a fenced code block
 - **THEN** `init` SHALL NOT treat it as the managed block
 - **AND** unmatched, repeated or indented marker lines, markers inside other HTML, and a code block or HTML that is never closed SHALL be a conflict before any write
+- **AND** text between the markers that does not name the skill file, as every released block does, SHALL be a conflict too
 - **AND** a byte order mark SHALL be kept and SHALL NOT change what counts as code
 
 #### Scenario: Failed write

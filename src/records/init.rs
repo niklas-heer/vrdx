@@ -40,7 +40,7 @@ const CANDIDATES: [&str; 6] = [
 
 const PATH_HINT: &str =
     "Move or rename the file, folder or symlink in the way, then run vrdx init again.";
-const BLOCK_HINT: &str = "Keep one <!-- vrdx:start --> line followed by one <!-- vrdx:end --> line in AGENTS.md, unindented and outside code blocks, or remove both. Then run vrdx init again.";
+const BLOCK_HINT: &str = "Keep one <!-- vrdx:start --> line followed by one <!-- vrdx:end --> line in AGENTS.md, unindented and outside code blocks, with only vrdx's own text between them, or remove both. Then run vrdx init again.";
 const UNCLOSED_HINT: &str = "Close the code block or HTML in AGENTS.md. Keep <!-- vrdx:start --> and <!-- vrdx:end --> outside it. Then run vrdx init again.";
 const WRITABLE_HINT: &str = "Make it writable, then run vrdx init again.";
 const CONTINUE_HINT: &str = "Some files may already be written. Fix the cause, then run vrdx init again; it continues with the rest.";
@@ -178,41 +178,26 @@ fn file_step(
     })
 }
 
-/// Every released SKILL.md has a `vrdx-skill` key below `metadata` in its front matter.
-///
-/// Only the plain layout of the released files counts, so text inside another value never does.
+/// Every released SKILL.md starts with `name: vrdx` and has a `vrdx-skill` key right below
+/// `metadata`. Only that layout counts, so text inside another YAML value never does.
 fn is_skill(text: &str) -> bool {
-    let mut lines = text.trim_start_matches(BYTE_ORDER_MARK).lines();
-    if lines.next().map(str::trim_end) != Some("---") {
+    let mut lines = text
+        .trim_start_matches(BYTE_ORDER_MARK)
+        .lines()
+        .map(str::trim_end);
+    if lines.next() != Some("---") || lines.next() != Some("name: vrdx") {
         return false;
     }
     let lines: Vec<_> = lines.collect();
-    let Some(end) = lines.iter().position(|line| line.trim_end() == "---") else {
+    let Some(end) = lines.iter().position(|line| *line == "---") else {
         return false;
     };
-    let mut children = lines
+    lines
         .into_iter()
         .take(end)
-        .skip_while(|line| line.trim_end() != "metadata:")
-        .skip(1)
-        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-        .take_while(|line| line.starts_with(' '))
-        .peekable();
-    let indent = |line: &str| {
-        line.len()
-            .saturating_sub(line.trim_start_matches(' ').len())
-    };
-    let own = children.peek().map_or(0, |line| indent(line));
-    children
-        .filter(|line| indent(line) == own)
-        .map_while(|line| {
-            let (key, value) = line.trim_start().split_once(':')?;
-            let plain = key
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte));
-            (plain && (value.is_empty() || value.starts_with(' '))).then_some(key)
-        })
-        .any(|key| key == "vrdx-skill")
+        .skip_while(|line| *line != "metadata:")
+        .nth(1)
+        .is_some_and(|line| line.starts_with("  vrdx-skill: "))
 }
 
 fn is_onboarding(text: &str) -> bool {
@@ -311,6 +296,13 @@ fn claude_steps(root: &Path) -> Result<Vec<Step>, Error> {
 }
 
 fn block(collection: &str) -> Result<String, Error> {
+    if collection.contains('`') {
+        return Err(conflict(
+            collection,
+            "cannot be named in AGENTS.md, because it contains a backtick",
+            PATH_HINT,
+        ));
+    }
     let scope = if collection == super::cli::DEFAULT_DIR {
         String::new()
     } else {
@@ -327,15 +319,16 @@ The JSON input and the full workflow are in `{SKILL_DIR}/SKILL.md`.\n{END}\n"
 
 /// The folder a block written by any released version names.
 fn named_collection(block: &str) -> Option<&str> {
-    let (_, rest) = block.split_once("live in `")?;
-    let (collection, _) = rest.split_once("/` as vrdx records")?;
+    let (before, _) = block.split_once("/` as vrdx records")?;
+    let (_, collection) = before.rsplit_once('`')?;
     Some(collection)
 }
 
 /// Find the managed block: one start and one end marker, each alone and unindented on a line.
 ///
 /// The Markdown parser decides what is a fenced code block, where markers are examples.
-/// A marker line anywhere else that is not plainly vrdx's own is a conflict.
+/// A marker line anywhere else that is not plainly vrdx's own is a conflict, and so is content
+/// between the markers that does not point to the skill, as every released block does.
 fn find_block(text: &str) -> Result<Option<Range<usize>>, Error> {
     // To the parser, a byte order mark would be text in front of the first line.
     let body = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
@@ -378,9 +371,20 @@ fn find_block(text: &str) -> Result<Option<Range<usize>>, Error> {
     let skipped = text.len().saturating_sub(body.len());
     match (starts.as_slice(), ends.as_slice()) {
         ([], []) => Ok(None),
-        ([start], [end]) if start < end => Ok(Some(
-            start.saturating_add(skipped)..end.saturating_add(skipped),
-        )),
+        ([start], [end]) if start < end => {
+            let block = body.get(*start..*end).unwrap_or_default();
+            let content = block.replace(START, "").replace(END, "");
+            if !content.trim().is_empty() && !content.contains(&format!("{SKILL_DIR}/SKILL.md")) {
+                return Err(conflict(
+                    AGENTS,
+                    "has text between the vrdx markers that vrdx did not write",
+                    BLOCK_HINT,
+                ));
+            }
+            Ok(Some(
+                start.saturating_add(skipped)..end.saturating_add(skipped),
+            ))
+        }
         _ => Err(conflict(
             AGENTS,
             "does not have exactly one vrdx start marker followed by one end marker",
