@@ -171,19 +171,26 @@ async function desktop(browser) {
 }
 
 async function phoneKeyboard(browser) {
+  // Safari reaches buttons with Option and Tab.
+  const tab = browser.browserType().name() === "webkit" ? "Alt+Tab" : "Tab";
   const page = await open(browser, { viewport: { width: 390, height: 800 } });
   await page.focus(".tokens");
   const order = [];
   for (let i = 0; i < 8; i++) {
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(tab);
     order.push(await page.evaluate(() => document.activeElement.id || document.activeElement.className));
   }
   assert.deepEqual(order, ["tab-decision", "follow-next", "relation", "to-map",
     "filters-toggle", "reset-demo", "map-canvas", "graph-node"]);
   await page.locator(".to-map").press("Enter");
   assert.equal(new URL(page.url()).hash, "#map");
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(tab);
   assert.ok(await page.evaluate(() => document.activeElement.closest("#map") !== null));
+  // A wider window puts the map first again and keeps the focus.
+  await page.focus("#tab-source");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForFunction(() => document.querySelector("#map + .inspector"));
+  assert.equal(await page.evaluate(() => document.activeElement.id), "tab-source");
   await close(page);
 }
 
@@ -330,6 +337,35 @@ async function reading(browser) {
     }
     await close(staticPage);
   }
+}
+
+async function searchEscape(browser) {
+  const page = await open(browser, { viewport: { width: 1280, height: 800 } }, "/#demo");
+  await page.focus("#follow-next");
+  await page.keyboard.press("/");
+  await page.keyboard.type("postgres");
+  const shown = await page.locator("#graph .graph-node").count();
+  assert.ok(shown < 7);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.inputValue("#search"), "postgres");
+  assert.equal(await page.locator("#graph .graph-node").count(), shown);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.inputValue("#search"), "");
+  assert.equal(await page.locator("#graph .graph-node").count(), 7);
+  await close(page);
+}
+
+async function smoothVersionIndex(browser) {
+  const page = await open(browser,
+    { viewport: { width: 1280, height: 900 }, reducedMotion: "no-preference" }, "/changelog");
+  for (const position of [-2, -1]) {
+    const link = page.locator("#versions a").nth(position);
+    const hash = await link.getAttribute("href");
+    await link.click();
+    await page.waitForFunction((id) =>
+      document.querySelector("#versions a[aria-current]")?.hash === id, hash, { timeout: 5000 });
+  }
+  await close(page);
 }
 
 async function versionIndex(browser) {
@@ -501,33 +537,44 @@ async function privacyCounters(browser) {
   }
 }
 
-(async () => {
-  if (shots) fs.mkdirSync(shots, { recursive: true });
+const phone = (browser) =>
+  mobile(browser, "phone", { viewport: { width: 390, height: 740 }, isMobile: true });
+
+async function liveMissingPage(browser) {
+  const page = await open(browser);
+  assert.equal((await page.request.get(origin + "/missing-check/")).status(), 404);
+  await close(page);
+}
+
+async function lanes(browser, groups) {
+  const results = await Promise.allSettled(groups.map(async (checks) => {
+    for (const check of checks) await check(browser);
+  }));
+  for (const { status, reason } of results) if (status === "rejected") throw reason;
+}
+
+async function inChromium() {
   const browser = await chromium.launch();
   try {
-    await desktop(browser);
-    await phoneKeyboard(browser);
-    await mobile(browser, "phone", { viewport: { width: 390, height: 740 }, isMobile: true });
-    await layoutAndLinks(browser);
-    await reading(browser);
-    await versionIndex(browser);
-    await pagesAndThemes(browser);
-    await accessibility(browser);
-    if (live) {
-      const page = await open(browser);
-      assert.equal((await page.request.get(origin + "/missing-check/")).status(), 404);
-      await close(page);
-    } else {
-      await missingPage(browser);
-      await privacyCounters(browser);
-    }
+    // Each check has its own browser context, so these lanes can run side by side.
+    await lanes(browser, [
+      [desktop, phoneKeyboard, phone, searchEscape, versionIndex, smoothVersionIndex],
+      [layoutAndLinks, reading, live ? liveMissingPage : missingPage],
+      [pagesAndThemes, accessibility],
+      live ? [] : [privacyCounters],
+    ]);
   } finally {
     await browser.close();
   }
+}
 
+async function inWebKit() {
   if (fs.existsSync(webkit.executablePath())) {
     const safari = await webkit.launch();
     try {
+      await phoneKeyboard(safari);
+      await searchEscape(safari);
+      await smoothVersionIndex(safari);
       await mobile(safari, "safari", { viewport: { width: 390, height: 740 }, isMobile: true });
     } finally {
       await safari.close();
@@ -535,6 +582,12 @@ async function privacyCounters(browser) {
   } else {
     console.log("Skipped WebKit: it is not installed.");
   }
+}
+
+(async () => {
+  if (shots) fs.mkdirSync(shots, { recursive: true });
+  const results = await Promise.allSettled([inChromium(), inWebKit()]);
+  for (const { status, reason } of results) if (status === "rejected") throw reason;
 
   console.log("Desktop, phone, layout, video, changelog, no-JS and accessibility passed", live ? origin : "locally");
   console.log(live ? "Live 404 passed. No counts sent." : "Privacy counter checks passed.");

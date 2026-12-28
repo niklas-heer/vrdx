@@ -433,9 +433,8 @@ footer .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-cont
   #chain-actions .button { padding-inline: .75rem; }
   #chain-actions span { font-size: .86rem; }
   .workspace { grid-template-columns: 100%; margin-top: 1.3rem; }
-  .inspector { grid-row: 1; scroll-margin-top: 1rem; }
+  .inspector { scroll-margin-top: 1rem; }
   .inspector .toolbar { border-radius: 1rem 1rem 0 0; padding-block: .7rem; }
-  .workspace { reading-flow: grid-rows; }
   .map-column { border-radius: 0 0 1rem 1rem; border-right: 0; }
   .map-column .toolbar { border-radius: 0; border-top: 1px solid var(--line); }
   .to-map { display: inline-block; padding-block: .6rem; }
@@ -447,7 +446,7 @@ footer .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-cont
   .route { width: 29%; top: 16%; }
   .log-head p { font-size: 1.05rem; }
   .history nav { gap: .25rem 1rem; }
-  .history nav a { min-height: 40px; }
+  .history nav a { display: inline-flex; align-items: center; min-height: 40px; }
   .release header { gap: .55rem .8rem; }
   .release time { font-size: .8rem; }
   .download { width: 100%; }

@@ -37,7 +37,10 @@ export default {
       // proves the body is empty. Never buffer or drain an unknown upload.
       if (request.body) {
         const reader = request.body.getReader();
-        if (!(await reader.read()).done) {
+        let chunk = await reader.read();
+        // One empty chunk may come before EOF.
+        if (!chunk.done && !chunk.value.byteLength) chunk = await reader.read();
+        if (!chunk.done) {
           await reader.cancel();
           return ignore();
         }

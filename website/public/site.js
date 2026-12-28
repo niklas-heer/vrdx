@@ -55,7 +55,7 @@ document.documentElement.classList.add("ready");
 
 // Keep the version index useful when reading long release notes.
 const versions = el("versions");
-if (versions && "IntersectionObserver" in window) {
+if (versions) {
   const articles = [...document.querySelectorAll(".release")];
   const links = [...versions.querySelectorAll("a")];
   // Keep the reading line below the sticky phone index and near the top
@@ -65,7 +65,7 @@ if (versions && "IntersectionObserver" in window) {
   const update = () => {
     // Follow the release at the top of the reading area. The last entry
     // may be too short to reach that line before the page ends.
-    const bottom = scrollY + innerHeight >= document.documentElement.scrollHeight - 1;
+    const bottom = scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
     const index = bottom ? articles.length - 1 :
       Math.max(0, articles.findLastIndex((item) => item.getBoundingClientRect().top <= readingLine()));
     const link = links[index];
@@ -83,18 +83,14 @@ if (versions && "IntersectionObserver" in window) {
         versions.scrollTop += item.top - box.top - (box.height - item.height) / 2;
     }
   };
-  let observer;
-  function observeReadingLine() {
-    observer?.disconnect();
-    const top = readingLine();
-    observer = new IntersectionObserver(update, {
-      rootMargin: `-${top}px 0px -${innerHeight - top - 1}px 0px`,
-    });
-    for (const article of articles) observer.observe(article);
-  }
-  observeReadingLine();
-  new IntersectionObserver(update, { threshold: 1 }).observe(document.querySelector("footer"));
-  window.addEventListener("resize", observeReadingLine);
+  let queued = false;
+  const queue = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; update(); });
+  };
+  window.addEventListener("scroll", queue, { passive: true });
+  window.addEventListener("resize", queue);
   window.addEventListener("hashchange", update);
   update();
 }

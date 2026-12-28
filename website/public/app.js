@@ -328,6 +328,19 @@ for (const id of ["clear-filters", "empty-clear"]) {
   });
 }
 
+// Phones show the decision above the map. Move it in the document too, so the
+// Tab key follows what people see in every browser.
+const phone = matchMedia("(max-width: 46rem)");
+function orderWorkspace() {
+  const active = document.activeElement;
+  const inspector = document.querySelector(".inspector");
+  if (phone.matches) el("map").before(inspector);
+  else el("map").after(inspector);
+  if (inspector.contains(active)) active.focus({ preventScroll: true });
+}
+phone.addEventListener("change", orderWorkspace);
+orderWorkspace();
+
 function startAt(index) {
   state.selectedId = chain[index].id;
   state.tab = "decision";
@@ -365,6 +378,8 @@ el("demo").addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === "Escape") {
     if (el("filters").hidden && !hasActiveFilters()) return;
+    // Chromium would also empty the field and leave its filter active.
+    event.preventDefault();
     if (event.target === el("search")) el("filters-toggle").focus();
     else {
       clearFilters();

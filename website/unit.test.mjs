@@ -183,9 +183,16 @@ test("only fixed, empty, same-origin POSTs reach the private counters", async ()
   assert.equal(await send("view", {}, { method: "GET" }), 405);
   assert.deepEqual(calls, []);
 
-  const empty = new ReadableStream({ start(controller) { controller.close(); } });
-  assert.equal(await send("view", {}, { body: empty, duplex: "half" }), 204);
-  assert.deepEqual(calls.splice(0), ["view"]);
+  for (const chunks of [[], [new Uint8Array(0)]]) {
+    const body = new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    assert.equal(await send("view", {}, { body, duplex: "half" }), 204);
+    assert.deepEqual(calls.splice(0), ["view"]);
+  }
 
   const actions = ["view", "explore", "follow", "source", "install", "github", "video"];
   for (const action of actions) assert.equal(await send(action), 204);
