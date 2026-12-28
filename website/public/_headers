@@ -5,9 +5,17 @@
   X-Content-Type-Options: nosniff
 /promo.mp4
   Cache-Control: public, max-age=604800
-/promo-poster.png
+/promo-poster.webp
   Cache-Control: public, max-age=604800
 /logo.svg
   Cache-Control: public, max-age=604800
 /social.png
   Cache-Control: public, max-age=86400
+/atlas.webp
+  Cache-Control: public, max-age=604800
+/contours.svg
+  Cache-Control: public, max-age=604800
+/bricolage-grotesque.woff2
+  Cache-Control: public, max-age=604800
+/fraunces.woff2
+  Cache-Control: public, max-age=604800

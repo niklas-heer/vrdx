@@ -71,7 +71,7 @@ The website SHALL present the built-in promo video at `#video`, installation opt
 
 #### Scenario: Self-hosted promo video with poster
 - **WHEN** a visitor navigates to `#video`
-- **THEN** the page displays a same-origin `<video>` element playing `/promo.mp4` with `/promo-poster.png` as its poster and standard playback controls
+- **THEN** the page displays a same-origin `<video>` element playing `/promo.mp4` with `/promo-poster.webp` as its poster and standard playback controls
 
 #### Scenario: Copyable install commands and project links
 - **WHEN** a visitor visits `#install` and the page navigation and footer

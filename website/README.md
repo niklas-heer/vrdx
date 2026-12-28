@@ -9,7 +9,7 @@ You need Node.js 22 or newer. No Python is required. `mise run site` builds the 
 Install Playwright and axe-core once into `website/node_modules/`. Then run the full suite.
 
 ```sh
-npm install --prefix website --no-save --package-lock=false playwright@1.63.0 axe-core@4.10.3
+npm ci --prefix website
 website/node_modules/.bin/playwright install chromium webkit
 mise run test-site
 ```
@@ -27,7 +27,7 @@ npx --yes serve dist/website
 
 Edit only the root `CHANGELOG.md` for release content. The build writes `changelog.html`, which Cloudflare serves at `/changelog`. Each version has a permanent link such as `/changelog#v0.4.4`.
 
-Put the newest release first. Use a heading like `## 0.4.4 - 2026-12-27`, a short summary and one or more groups. Start a group with `### Added`, `### Changed`, `### Fixed`, `### Security` or `### Removed`. Start each change with `- ` and indent continuation lines by two spaces. Inline code and HTTPS links work in summaries and changes.
+Put the newest release first. Use a heading like `## 0.4.4 - 2026-12-27`, a short summary and one or more groups. Start a group with `### Added`, `### Changed`, `### Fixed`, `### Security` or `### Removed`. Start each change with `- ` and indent continuation lines by two spaces. Keep the list flat. Summaries and changes can include emphasis, inline code and HTTPS links.
 
 You can keep pending changes under `## Unreleased` above the latest version. The site hides that heading when the section is empty. The build stops on malformed release notes or if the newest release differs from `Cargo.toml`.
 
@@ -81,10 +81,27 @@ To roll back a deployment, open the `vrdx` Worker in Cloudflare, pick the previo
 
 ## Assets
 
-The build copies `assets/logo.svg`, `assets/promo.mp4`, and `assets/promo-poster.png`. The two Latin web fonts and their license come from `assets/header/`. Run `node assets/header/render.mjs` to regenerate the shared header and social image.
+The build copies `assets/logo.svg`, `assets/promo.mp4` and the shared font license from `assets/header/OFL.txt`. Run `node assets/header/render.mjs` to regenerate the shared header and social image.
 
-The home page uses a smaller WebP with transparent paper around the illustration. To refresh it with ImageMagick 7, run this from the repository root.
+The home page serves smaller WebP copies of the illustration and poster. To refresh them with ImageMagick 7, run these commands from the repository root.
 
 ```sh
 magick assets/header/atlas.webp -alpha on -fuzz 9% -fill none -draw 'alpha 0,0 floodfill' -quality 83 website/public/atlas.webp
+magick assets/promo-poster.png -resize '1440x>' -quality 86 website/public/promo-poster.webp
+```
+
+The site uses the normal width of Bricolage Grotesque and one weight of Fraunces. Both keep optical sizing. To refresh the Latin font subsets from the originals, use FontTools via `uvx`. Only this optional step needs FontTools.
+
+```sh
+tmp=$(mktemp -d)
+for font in bricolage-grotesque fraunces; do
+  axis=wdth=100
+  if [ "$font" = fraunces ]; then axis=wght=490; fi
+  uvx --from 'fonttools[woff]' fonttools varLib.instancer "assets/header/$font.woff2" "$axis" -o "$tmp/$font.woff2"
+  uvx --from 'fonttools[woff]' pyftsubset "$tmp/$font.woff2" --flavor=woff2 \
+    --unicodes='U+0000-00FF,U+0300-036F,U+2000-206F,U+20AC,U+2190-2199,U+21BA,U+2212' \
+    --output-file="website/public/$font.woff2"
+done
+rm "$tmp/bricolage-grotesque.woff2" "$tmp/fraunces.woff2"
+rmdir "$tmp"
 ```

@@ -4,7 +4,7 @@ export function parseChangelog(source, version) {
   const releases = [];
   let release, group;
   const lines = source.trim().split(/\r?\n/);
-  if (lines[0] !== "# Changelog") throw Error("CHANGELOG.md: expected # Changelog");
+  if (lines[0].trimEnd() !== "# Changelog") throw Error("CHANGELOG.md: expected # Changelog");
   for (const [i, raw] of lines.entries()) {
     const fail = (why) => { throw Error(`CHANGELOG.md:${i + 1}: ${why}`); };
     const line = raw.trimEnd();
@@ -33,9 +33,11 @@ export function parseChangelog(source, version) {
       fail(`unexpected heading "${line}", expected ## x.y.z - YYYY-MM-DD or a change group`);
     } else if (line.startsWith("- ") && group) {
       group.items.push(line.slice(2));
+    } else if (/^\s+(?:[-*+]|\d+[.)])\s/.test(line)) {
+      fail("nested lists are unsupported, use one top-level bullet per change");
     } else if (/^  \S/.test(line) && group?.items.length) {
       group.items[group.items.length - 1] += " " + line.trim();
-    } else if (group || /^[-*+]/.test(line)) {
+    } else if (group || /^[-*+]\s/.test(line)) {
       fail("expected a grouped change starting with '- '");
     } else if (release) {
       release.summary = (release.summary + " " + line).trim();
@@ -58,16 +60,36 @@ export function escapeHtml(text) {
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
-function inline(text) {
-  const token = /`([^`]+)`|\[([^\]]+)\]\((https:\/\/[^\s()]+)\)/g;
+function linkEnd(text, start) {
+  let depth = 1;
+  for (let i = start; i < text.length; i++) {
+    if (/\s/.test(text[i])) return -1;
+    if (text[i] === "(") depth++;
+    if (text[i] === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function inline(text, allowLinks = true) {
+  const token = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|\[([^\]]+)\]\(https:\/\//g;
   let result = "", offset = 0;
-  for (const match of text.matchAll(token)) {
-    const [, code, label, href] = match;
+  let match;
+  while ((match = token.exec(text))) {
+    const [, code, bold, italic, label] = match;
     result += escapeHtml(text.slice(offset, match.index));
-    const counter = href?.startsWith("https://github.com/") ? ' data-count="github"' : "";
-    result += code ? `<code>${escapeHtml(code)}</code>`
-      : `<a href="${escapeHtml(href)}"${counter}>${escapeHtml(label)}</a>`;
-    offset = match.index + match[0].length;
+    if (label && allowLinks) {
+      const end = linkEnd(text, token.lastIndex);
+      if (end > token.lastIndex) {
+        const href = text.slice(token.lastIndex - "https://".length, end);
+        const counter = href.startsWith("https://github.com/") ? ' data-count="github"' : "";
+        result += `<a href="${escapeHtml(href)}"${counter}>${inline(label, false)}</a>`;
+        token.lastIndex = end + 1;
+      } else result += escapeHtml(match[0]);
+    } else if (code) result += `<code>${escapeHtml(code)}</code>`;
+    else if (bold) result += `<strong>${escapeHtml(bold)}</strong>`;
+    else if (italic) result += `<em>${escapeHtml(italic)}</em>`;
+    else result += escapeHtml(match[0]);
+    offset = token.lastIndex;
   }
   return result + escapeHtml(text.slice(offset));
 }
@@ -79,16 +101,17 @@ export function renderChangelog(releases) {
     const { id, number, date, summary, groups } = release;
     const label = number ? id : "Unreleased";
     const feature = groups.some((group) => group.title === "Added");
-    const prominent = feature || release === latest;
-    links.push(`<a href="#${id}" class="${prominent ? "major" : "patch"}">${label}</a>`);
+    const kind = !number ? "pending" : feature || release === latest ? "major" : "patch";
+    links.push(`<a href="#${id}" class="${kind}">${label}</a>`);
     const stamp = date && new Date(date).toLocaleDateString("en-US", {
       day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
     });
     articles.push(`
-      <article id="${id}" class="release ${prominent ? "major" : "patch"}">
+      <article id="${id}" class="release ${kind}">
         <header>
           <h2><a href="#${id}" aria-label="${label} permalink">${label}</a></h2>
           ${release === latest ? '<span class="latest">Latest</span>' : ""}
+          ${number ? "" : '<span class="pending-note">Pending release</span>'}
           ${date ? `<time datetime="${date}">${stamp}</time>
           <a class="download" href="https://github.com/niklas-heer/vrdx/releases/tag/${id}" data-count="github">GitHub release ↗</a>` : ""}
         </header>

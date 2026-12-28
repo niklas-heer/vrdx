@@ -2,7 +2,7 @@
   <div class="wrap">
     <div class="intro">
       <h1>Keep the decision.<br><em>Keep the why.</em></h1>
-      <p>vrdx stores engineering decisions as Markdown in Git. Browse the history in a local dashboard or let your coding agent query it from the command line.</p>
+      <p>vrdx is a command line tool that saves engineering decisions as Markdown in Git. Browse them in a local dashboard or let your coding agent look them up.</p>
       <div class="actions">
         <a class="button" href="#demo">Try the demo <span aria-hidden="true">↓</span></a>
         <a href="#video"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="currentColor" fill="none" stroke-width="1.6"/><path fill="currentColor" d="M10 7.7V16.3L16.5 12Z"/></svg>Watch video <span>50s</span></a>
@@ -21,7 +21,7 @@
   <p>After two outages, the team behind this sample API switched to signed cookies. Follow the decision to see what replaced them.</p>
   <noscript>{{records}}</noscript>
   <div class="workspace js">
-    <div class="map-column" id="map" tabindex="-1">
+    <div class="map-column" id="map">
       <div class="toolbar">
         <button id="filters-toggle" aria-expanded="false" aria-controls="filters">
           <svg width="17" height="17" viewBox="0 0 18 18" stroke="currentColor" fill="none" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l5 5"/></svg>
@@ -36,12 +36,15 @@
         <button id="clear-filters" hidden>Clear filters</button>
       </div>
       <div id="map-canvas" tabindex="0" role="region" aria-label="Decision map" aria-describedby="map-keys-help">
+        <div class="legend">
+          <span>Replaces</span><span>Depends on</span><span>Related to</span>
+        </div>
         <div id="graph"></div>
         <div id="graph-empty" hidden>No matches. <button id="empty-clear">Clear filters</button></div>
       </div>
       <p id="map-keys-help"><kbd>j</kbd> <kbd>k</kbd> Move <kbd>f</kbd> Follow <kbd>s</kbd> Source <kbd>/</kbd> Search</p>
     </div>
-    <div class="inspector" tabindex="-1">
+    <div class="inspector">
       <div class="toolbar">
         <div role="tablist" aria-label="Decision view">
           <button id="tab-decision" role="tab" aria-selected="true" aria-controls="panel-decision">Decision</button>
@@ -76,9 +79,10 @@
     </div>
     <div class="terminal">
       <pre><span>$</span> vrdx init
-<span>$</span> vrdx context "sessions" --json \
-  | jq '.data.decisions[] |
-    select(.applies and (.tags | index("sessions"))) |
+<span>$</span> vrdx context "sessions" <span class="pipe">--json |</span>
+  jq '.data.decisions[] |
+    select(.applies and
+      (<span class="pipe">.tags |</span> <span class="pipe">index("sessions"))) |</span>
     {title, status, applies}'</pre>
       <pre id="output">{
   "title": <span>"Split short-lived tokens and revocable sessions"</span>,
@@ -100,7 +104,7 @@
     </details>
     <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/format.md" data-count="github">Read the file format ↗</a>
   </div>
-  <video id="promo-video" controls preload="none" playsinline poster="/promo-poster.png" width="1920" height="1080" aria-label="A 50-second tour of vrdx">
+  <video id="promo-video" controls preload="none" playsinline poster="/promo-poster.webp" width="1920" height="1080" aria-label="A 50-second tour of vrdx">
     <source src="/promo.mp4" type="video/mp4">
     <a href="/promo.mp4">Download the video</a>
   </video>
@@ -119,7 +123,7 @@
     </details>
     <details>
       <summary>Arch Linux and Omarchy</summary>
-      <p>Add the signed <a data-count="github" href="https://github.com/niklas-heer/arch-repo">[nheer] repository</a> first. Use this command on Arch Linux.</p>
+      <p>Packages support <code>x86_64</code> only. Add the signed <a data-count="github" href="https://github.com/niklas-heer/arch-repo">[nheer] repository</a> first. Use this command on Arch Linux.</p>
       <div class="command"><pre>sudo pacman -S vrdx</pre><button class="js" data-copy>Copy</button></div>
       <p>Use this one on Omarchy.</p>
       <div class="command"><pre>omarchy pkg add vrdx</pre><button class="js" data-copy>Copy</button></div>
@@ -137,11 +141,11 @@
     </details>
     <details>
       <summary>Build from source</summary>
-      <p>Install mise and a native compiler. See the <a data-count="github" href="https://github.com/niklas-heer/vrdx#start-here">build prerequisites</a>.</p>
+      <p>Install mise and a C compiler. See the <a data-count="github" href="https://github.com/niklas-heer/vrdx#install">build prerequisites</a>.</p>
       <div class="command"><pre>git clone https://github.com/niklas-heer/vrdx.git
 cd vrdx
 mise trust
-mise install
+mise install rust
 mise exec -- cargo install --locked --path .</pre><button class="js" data-copy>Copy</button></div>
     </details>
     <p>In your repository, create your first decision and open the dashboard.</p>

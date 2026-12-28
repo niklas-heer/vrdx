@@ -3,6 +3,7 @@ const counted = new Set();
 export async function count(action) {
   if (
     location.origin !== "https://vrdx.nheer.io" ||
+    document.body.dataset.page === "404" ||
     navigator.webdriver ||
     navigator.globalPrivacyControl ||
     navigator.doNotTrack === "1" ||
@@ -38,40 +39,62 @@ for (const link of document.querySelectorAll("a[data-count]")) {
 
 const el = (id) => document.getElementById(id);
 // Theme selector (System, Light, Dark) matching the local dashboard.
-let theme = "system";
-try {
-  theme = localStorage.getItem("vrdx-site-theme") || "system";
-} catch {
-  // Appearance still works without storage.
-}
-if (!["system", "light", "dark"].includes(theme)) theme = "system";
-function applyTheme() {
+el("theme").value = document.documentElement.dataset.theme || "system";
+el("theme").addEventListener("change", (event) => {
+  const theme = event.target.value;
   if (theme === "system") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
-  el("theme").value = theme;
-}
-el("theme").addEventListener("change", (event) => {
-  theme = event.target.value;
   try {
     localStorage.setItem("vrdx-site-theme", theme);
   } catch {
     // Session-only preference.
   }
-  applyTheme();
 });
-applyTheme();
 
 document.documentElement.classList.add("ready");
 
 // Keep the version index useful when reading long release notes.
-const versions = document.querySelectorAll("#versions a");
-if (versions.length) {
-  const updateIndex = () => {
-    for (const link of versions) {
-      if (link.hash === location.hash) link.setAttribute("aria-current", "location");
-      else link.removeAttribute("aria-current");
+const versions = el("versions");
+if (versions && "IntersectionObserver" in window) {
+  const articles = [...document.querySelectorAll(".release")];
+  const links = [...versions.querySelectorAll("a")];
+  // Keep the reading line below the sticky phone index and near the top
+  // of even a short patch entry after following a permalink.
+  const readingLine = () => Math.min(110, Math.floor(innerHeight / 3));
+  let current;
+  const update = () => {
+    // Follow the release at the top of the reading area. The last entry
+    // may be too short to reach that line before the page ends.
+    const bottom = scrollY + innerHeight >= document.documentElement.scrollHeight - 1;
+    const index = bottom ? articles.length - 1 :
+      Math.max(0, articles.findLastIndex((item) => item.getBoundingClientRect().top <= readingLine()));
+    const link = links[index];
+    if (link === current) return;
+    current?.removeAttribute("aria-current");
+    current = link;
+    link.setAttribute("aria-current", "location");
+    if (!versions.contains(document.activeElement)) {
+      // Scroll only the index, never move the reader's page or keyboard focus.
+      const box = versions.getBoundingClientRect();
+      const item = link.getBoundingClientRect();
+      if (item.left < box.left || item.right > box.right)
+        versions.scrollLeft += item.left - box.left - (box.width - item.width) / 2;
+      if (item.top < box.top || item.bottom > box.bottom)
+        versions.scrollTop += item.top - box.top - (box.height - item.height) / 2;
     }
   };
-  window.addEventListener("hashchange", updateIndex);
-  updateIndex();
+  let observer;
+  function observeReadingLine() {
+    observer?.disconnect();
+    const top = readingLine();
+    observer = new IntersectionObserver(update, {
+      rootMargin: `-${top}px 0px -${innerHeight - top - 1}px 0px`,
+    });
+    for (const article of articles) observer.observe(article);
+  }
+  observeReadingLine();
+  new IntersectionObserver(update, { threshold: 1 }).observe(document.querySelector("footer"));
+  window.addEventListener("resize", observeReadingLine);
+  window.addEventListener("hashchange", update);
+  update();
 }

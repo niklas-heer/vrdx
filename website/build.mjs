@@ -98,17 +98,18 @@ export function build() {
   const out = at("../dist/website");
   rmSync(out, { recursive: true, force: true });
   cpSync(at("public"), out, { recursive: true });
-  for (const file of ["fraunces.woff2", "bricolage-grotesque.woff2", "OFL.txt"])
-    cpSync(at("../assets/header/" + file), join(out, file));
+  cpSync(at("../assets/header/OFL.txt"), join(out, "OFL.txt"));
   cpSync(at("../assets/logo.svg"), join(out, "logo.svg"));
   cpSync(at("../assets/promo.mp4"), join(out, "promo.mp4"));
-  cpSync(at("../assets/promo-poster.png"), join(out, "promo-poster.png"));
 
   const layout = readFileSync(at("layout.html"), "utf8");
   function page(slug, title, description, content) {
     const values = {
       slug, title, description, content, version,
-      current: slug ? 'aria-current="page"' : "",
+      current: slug === "changelog" ? 'aria-current="page"' : "",
+      canonical: slug === "404" ? '<meta name="robots" content="noindex">' :
+        `<link rel="canonical" href="https://vrdx.nheer.io/${slug}">
+    <meta property="og:url" content="https://vrdx.nheer.io/${slug}">`,
       script: slug ? "" : '<script src="/app.js" type="module"></script>',
     };
     writeFileSync(join(out, (slug || "index") + ".html"),
@@ -124,6 +125,8 @@ export function build() {
   page("changelog", "Changelog | vrdx",
     "Read the changes in every vrdx release and download binaries for macOS and Linux.",
     renderChangelog(releases));
+  page("404", "Page not found | vrdx", "Return to vrdx or browse the changelog.",
+    readFileSync(at("public/404.html"), "utf8"));
 
   const payload = {
     version,

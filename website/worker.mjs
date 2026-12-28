@@ -28,14 +28,20 @@ export default {
       h.get("DNT") === "1" ||
       h.get("Sec-GPC") === "1" ||
       /bot|crawler|spider|headless/i.test(h.get("User-Agent") ?? "") ||
-      (request.body && h.get("Content-Length") !== "0")
+      (h.has("Content-Length") && h.get("Content-Length") !== "0")
     )
       return ignore();
 
     try {
-      // workerd can give an empty POST a zero-length stream.
-      if (request.body && (await request.arrayBuffer()).byteLength)
-        return ignore();
+      // workerd can supply an empty stream without Content-Length. Only EOF
+      // proves the body is empty. Never buffer or drain an unknown upload.
+      if (request.body) {
+        const reader = request.body.getReader();
+        if (!(await reader.read()).done) {
+          await reader.cancel();
+          return ignore();
+        }
+      }
       const { success } = await env.EVENT_LIMIT.limit({ key: action });
       if (!success || (await env.COUNTERS.record(action))) return ignore();
     } catch {

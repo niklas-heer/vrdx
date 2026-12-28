@@ -8,9 +8,8 @@
     <meta name="color-scheme" content="light dark">
     <meta name="theme-color" content="#f6f5ef" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#131e1a" media="(prefers-color-scheme: dark)">
-    <link rel="canonical" href="https://vrdx.nheer.io/{{slug}}">
+    {{canonical}}
     <meta property="og:type" content="website">
-    <meta property="og:url" content="https://vrdx.nheer.io/{{slug}}">
     <meta property="og:title" content="{{title}}">
     <meta property="og:description" content="{{description}}">
     <meta property="og:image" content="https://vrdx.nheer.io/social.png">
@@ -20,11 +19,13 @@
     <meta name="twitter:card" content="summary_large_image">
     <link rel="icon" href="/logo.svg" type="image/svg+xml">
     <link rel="preload" as="font" href="/fraunces.woff2" crossorigin>
+    <link rel="preload" as="font" href="/bricolage-grotesque.woff2" crossorigin>
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css">
     <script src="/site.js" type="module"></script>
     {{script}}
   </head>
-  <body data-version="{{version}}">
+  <body data-version="{{version}}" data-page="{{slug}}">
     <a class="skip" href="#main">Skip to content</a>
     <header class="mast wrap">
       <a class="brand" href="/"><img src="/logo.svg" alt="" width="44" height="44">vrdx</a>

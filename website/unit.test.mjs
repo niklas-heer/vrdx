@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { loadCollection } from "./build.mjs";
@@ -97,9 +97,7 @@ test("sample decisions validate, format cleanly, and match real vrdx CLI output"
   assert.deepEqual(validate.data.findings, []);
 
   const fmtProbe = spawnSync(vrdx, ["fmt", "--check", "--dir", decisionsDir], { encoding: "utf8" });
-  if (!fmtProbe.stderr.includes("unrecognized subcommand")) {
-    assert.equal(fmtProbe.status, 0, fmtProbe.stderr || fmtProbe.stdout);
-  }
+  assert.equal(fmtProbe.status, 0, fmtProbe.stderr || fmtProbe.stdout);
 
   const rebuilt = JSON.parse(
     execFileSync(vrdx, ["rebuild", "--dir", decisionsDir, "--json"], { encoding: "utf8" }),
@@ -168,12 +166,26 @@ test("only fixed, empty, same-origin POSTs reach the private counters", async ()
     assert.equal(await send("view", headers), 204);
   }
   assert.equal(await send("explore", {}, { body: "private text" }), 204);
+  assert.equal(await send("view", { "Content-Length": "1" }), 204);
+  for (const headers of [{}, { "Content-Length": "0" }]) {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([1])); },
+      cancel() { cancelled = true; },
+    });
+    assert.equal(await send("view", headers, { body, duplex: "half" }), 204);
+    assert.equal(cancelled, true);
+  }
   assert.equal(await send("view?record=redis"), 404);
   for (const action of ["other", "explore/1", "", "constructor", "toggle"]) {
     assert.equal(await send(action), 404);
   }
   assert.equal(await send("view", {}, { method: "GET" }), 405);
   assert.deepEqual(calls, []);
+
+  const empty = new ReadableStream({ start(controller) { controller.close(); } });
+  assert.equal(await send("view", {}, { body: empty, duplex: "half" }), 204);
+  assert.deepEqual(calls.splice(0), ["view"]);
 
   const actions = ["view", "explore", "follow", "source", "install", "github", "video"];
   for (const action of actions) assert.equal(await send(action), 204);
@@ -189,9 +201,12 @@ test("only fixed, empty, same-origin POSTs reach the private counters", async ()
   assert.equal(await send("view"), 503);
 });
 
-test("the production configuration needs a Worker name and keeps it out of Git", () => {
+test("the production configuration needs a Worker name and keeps it out of Git", (t) => {
+  const directory = mkdtempSync(rootDir + "website/.config-test-");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = directory + "/production.json";
   const configure = (name) =>
-    spawnSync(process.execPath, [new URL("config.mjs", import.meta.url).pathname], {
+    spawnSync(process.execPath, [new URL("config.mjs", import.meta.url).pathname, file], {
       env: { ...process.env, COUNTER_SERVICE: name },
     }).status;
   assert.notEqual(configure(""), 0);
@@ -199,9 +214,7 @@ test("the production configuration needs a Worker name and keeps it out of Git",
   assert.notEqual(configure("Bad_Name"), 0);
   assert.equal(configure("example-counters"), 0);
 
-  const file = new URL(".wrangler/production.json", import.meta.url);
   const config = JSON.parse(readFileSync(file, "utf8"));
-  rmSync(file);
 
   assert.equal(config.name, "vrdx");
   assert.deepEqual(config.services, [
@@ -250,11 +263,22 @@ test("changelog handles code, wrapped bullets, links and untrusted text", () => 
   assert.match(html, /releases\/tag\/v0.4.10/);
 });
 
+test("changelog accepts emphasis, a padded heading and code in a link to a balanced URL", () => {
+  for (const [summary, tag] of [["**Bold**", "strong"], ["*Italic*", "em"]]) {
+    const notes = sampleRelease.replace("# Changelog", "# Changelog  ").replace(/^The .+$/m, summary)
+      .replace("An old command.", "See [`vrdx <new>`](https://example.org/a_(b(c))?d=1&e=2).");
+    const html = renderChangelog(parseChangelog(notes, "0.4.10"));
+    assert.ok(html.includes(`<p><${tag}>${summary.replaceAll("*", "")}</${tag}></p>`));
+    assert.ok(html.includes('<a href="https://example.org/a_(b(c))?d=1&amp;e=2"><code>vrdx &lt;new&gt;</code></a>.'));
+  }
+});
+
 test("pending changes have their own anchor and never take over Latest", () => {
   const notes = sampleRelease.replace("## Unreleased", "## Unreleased\n\n### Changed\n\n- A new default.");
   const html = renderChangelog(parseChangelog(notes, "0.4.10"));
   const [unreleased, current] = html.split('<article id="v0.4.10"');
   assert.match(unreleased, /id="unreleased"/);
+  assert.match(unreleased, /Pending release/);
   assert.match(unreleased, /A new default/);
   assert.doesNotMatch(unreleased, /Latest|releases\/tag|<time/);
   assert.match(current, /Latest/);
@@ -268,11 +292,24 @@ test("changelog rejects bad syntax, missing entries, wrong order and Cargo versi
     [sampleRelease.replace(" - ", " / "), /unexpected heading/],
     [sampleRelease.replace("### Added", "### Other"), /unexpected heading/],
     [sampleRelease.replace("### Added", ""), /grouped change/],
+    [sampleRelease + "  - subitem", /nested lists/],
     [sampleRelease.replace(/^The .+$/m, ""), /missing summary/],
     [sampleRelease.replace("- An old command.", ""), /missing changes/],
     [sampleRelease + "## 0.4.10 - 2026-12-20", /newest first/],
     [sampleRelease + "## 0.5.0 - 2026-12-20", /newest first/],
   ]) assert.throws(() => parseChangelog(source, "0.4.10"), why);
+});
+
+test("the poster and self-hosted fonts are optimized and cached", () => {
+  const read = (file) => readFileSync(rootDir + "dist/website/" + file);
+  const headers = read("_headers").toString();
+  for (const file of ["promo-poster.webp", "bricolage-grotesque.woff2", "fraunces.woff2", "atlas.webp", "contours.svg"]) {
+    assert.ok(headers.includes(`/${file}\n  Cache-Control: public, max-age=`));
+    assert.ok(read(file).length > 0);
+  }
+  assert.ok(read("promo-poster.webp").length < 80000);
+  assert.ok(read("bricolage-grotesque.woff2").length + read("fraunces.woff2").length < 130000);
+  assert.match(read("OFL.txt").toString(), /SIL Open Font License/);
 });
 
 test("website release history, discovery metadata and version links match the repository", () => {

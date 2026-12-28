@@ -98,6 +98,11 @@ async function desktop(browser) {
 
   // Starts on the superseded 2025 Redis decision.
   assert.equal(await page.textContent("#inspector-title"), "Store sessions in Redis");
+  await page.focus("#follow-next");
+  for (const key of ["Escape", "ArrowDown", "ArrowRight", "j", "k"])
+    await page.keyboard.press(key);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "follow-next");
+  assert.equal(await page.textContent("#inspector-title"), "Store sessions in Redis");
   assert.equal(await page.locator("#graph .graph-node").count(), 7);
   assert.equal(await page.locator("#chain-steps li").count(), 3);
   await shot(page, "desktop-1");
@@ -143,7 +148,12 @@ async function desktop(browser) {
 
   await page.click("#filters-toggle");
   // Filter by status and topic tags, check outside-filter context badge.
+  await page.focus('[data-status-filter="rejected"]');
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.statusFilter), "rejected");
+  assert.equal(await page.textContent("#inspector-title"), movedTitle);
   await page.click('[data-status-filter="rejected"]');
+  assert.equal(await page.locator("#branches li").evaluate((li) => getComputedStyle(li).marginLeft), "0px");
   assert.equal(await page.locator("#graph .graph-node").count(), 1);
   assert.equal(await page.textContent("#graph .graph-node strong"), "Rewrite the API in Go");
   await page.click('#graph .graph-node[data-id="01K44WRBC05MTF9QXZ3VJ7NP2W"]');
@@ -157,6 +167,23 @@ async function desktop(browser) {
   await page.click("#reset-demo");
   assert.equal(await page.locator("#graph .graph-node").count(), 7);
   assert.equal(await page.textContent("#inspector-title"), "Store sessions in Redis");
+  await close(page);
+}
+
+async function phoneKeyboard(browser) {
+  const page = await open(browser, { viewport: { width: 390, height: 800 } });
+  await page.focus(".tokens");
+  const order = [];
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Tab");
+    order.push(await page.evaluate(() => document.activeElement.id || document.activeElement.className));
+  }
+  assert.deepEqual(order, ["tab-decision", "follow-next", "relation", "to-map",
+    "filters-toggle", "reset-demo", "map-canvas", "graph-node"]);
+  await page.locator(".to-map").press("Enter");
+  assert.equal(new URL(page.url()).hash, "#map");
+  await page.keyboard.press("Tab");
+  assert.ok(await page.evaluate(() => document.activeElement.closest("#map") !== null));
   await close(page);
 }
 
@@ -183,6 +210,9 @@ async function mobile(browser, name, options) {
     assert.ok(box && box.height >= 40, `Touch target ${selector} should be >= 40px tall`);
   }
   await shot(page, name + "-2", { fullPage: true });
+  await page.locator("#chain-steps button").nth(1).tap();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "inspector-title");
+  assert.equal(await page.textContent("#inspector-title"), "Sign sessions into cookies");
   await close(page);
 }
 
@@ -206,7 +236,7 @@ async function layoutAndLinks(browser) {
   // Self-hosted video and poster checks.
   const video = page.locator("#video video#promo-video");
   assert.equal(await video.count(), 1);
-  assert.equal(await video.getAttribute("poster"), "/promo-poster.png");
+  assert.equal(await video.getAttribute("poster"), "/promo-poster.webp");
   assert.equal(await video.locator("source").getAttribute("src"), "/promo.mp4");
   assert.notEqual(await video.getAttribute("controls"), null);
   await video.evaluate(async (media) => {
@@ -217,6 +247,9 @@ async function layoutAndLinks(browser) {
   await video.evaluate((media) => media.pause());
 
   await expandInstall(page);
+  assert.ok(await page.isVisible('a[href="https://github.com/niklas-heer/vrdx#install"]'));
+  assert.match(await page.textContent("#install"), /mise install rust/);
+  assert.match(await page.textContent("#install"), /x86_64 only/);
   // Copyable install commands.
   const copyButtons = await page.locator("[data-copy]").all();
   assert.ok(copyButtons.length >= 7);
@@ -288,6 +321,8 @@ async function reading(browser) {
     if (address === "/") {
       await staticPage.locator("#demo summary").first().click();
       assert.match(await staticPage.locator("#demo pre").first().textContent(), /Store sessions in Redis/);
+      assert.ok(await staticPage.locator("#demo summary").first()
+        .evaluate((summary) => parseFloat(getComputedStyle(summary).paddingTop) > 0));
       assert.equal(await staticPage.isVisible("#install pre"), true);
     } else {
       assert.equal(await staticPage.locator("article time").count(), versions.length);
@@ -297,15 +332,56 @@ async function reading(browser) {
   }
 }
 
+async function versionIndex(browser) {
+  const page = await open(browser, { viewport: { width: 390, height: 800 } }, "/changelog");
+  assert.ok(await page.locator("#versions").evaluate((nav) =>
+    nav.scrollWidth > nav.clientWidth && nav.clientHeight < 70));
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const position of [2, -1, 0]) {
+      const article = page.locator("article").nth(position);
+      const hash = "#" + await article.getAttribute("id");
+      await article.evaluate((item) => item.scrollIntoView());
+      await page.waitForFunction((id) =>
+        document.querySelector("#versions a[aria-current]")?.hash === id, hash, { timeout: 3000 });
+      assert.ok(await page.locator("#versions a[aria-current]").evaluate((link) => {
+        const nav = link.parentElement.getBoundingClientRect();
+        const item = link.getBoundingClientRect();
+        return item.left >= nav.left && item.right <= nav.right;
+      }));
+    }
+  }
+  await close(page);
+}
+
+async function missingPage(browser) {
+  const page = await open(browser, { colorScheme: "light" });
+  await page.selectOption("#theme", "dark");
+  // Hold back the module. The blocking script must restore dark mode on its own.
+  await page.route(origin + "/site.js", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
+  const response = await page.goto(origin + "/missing-check/");
+  assert.equal(response.status(), 404);
+  assert.equal(await page.getAttribute("html", "data-theme"), "dark");
+  assert.ok(await page.isVisible('main a[href="/changelog"]'));
+  await page.unroute(origin + "/site.js");
+  // Chromium reports a failed resource for the deliberate 404 above.
+  page.errors = page.errors.filter((message) => !message.startsWith("Failed to load resource: the server responded with a status of 404"));
+  await page.goto(origin + "/404.html");
+  assert.equal(await page.inputValue("#theme"), "dark");
+  await shot(page, "404-1280-dark", { fullPage: true });
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.selectOption("#theme", "light");
+  await shot(page, "404-390-light", { fullPage: true });
+  await close(page);
+}
+
 async function pagesAndThemes(browser) {
   const axe = fs.readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
   for (const colorScheme of ["light", "dark"]) {
     for (const address of ["/", "/changelog"]) {
       const page = await open(browser, { colorScheme }, address);
       const name = address === "/" ? "home" : "changelog";
-      if (address === "/") {
-        await page.locator(".terrain img").evaluate((image) => image.decode());
-      }
+      if (address === "/") await page.locator(".terrain img").evaluate((image) => image.decode());
       for (const width of [320, 360, 390, 640, 768, 960, 1024, 1280, 1440, 1920]) {
         await page.setViewportSize({ width, height: 900 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, name + " " + width);
@@ -317,6 +393,7 @@ async function pagesAndThemes(browser) {
       await page.evaluate(axe);
       if (address === "/") {
         await page.click("#filters-toggle");
+        await shot(page, `filters-${colorScheme}`, { fullPage: true });
         await expandInstall(page);
       }
       for (const width of [390, 1440]) {
@@ -416,6 +493,7 @@ async function privacyCounters(browser) {
       });
     }
     await page.click('.mast nav a[href="/changelog"]');
+    await page.waitForSelector('html.ready body[data-page="changelog"]');
     assert.deepEqual(await paths(), expected(["view"]));
     for (const link of await page.locator('a[data-count="github"]').all()) await link.click();
     assert.deepEqual(await paths(), expected(["view", "github"]));
@@ -428,9 +506,11 @@ async function privacyCounters(browser) {
   const browser = await chromium.launch();
   try {
     await desktop(browser);
+    await phoneKeyboard(browser);
     await mobile(browser, "phone", { viewport: { width: 390, height: 740 }, isMobile: true });
     await layoutAndLinks(browser);
     await reading(browser);
+    await versionIndex(browser);
     await pagesAndThemes(browser);
     await accessibility(browser);
     if (live) {
@@ -438,6 +518,7 @@ async function privacyCounters(browser) {
       assert.equal((await page.request.get(origin + "/missing-check/")).status(), 404);
       await close(page);
     } else {
+      await missingPage(browser);
       await privacyCounters(browser);
     }
   } finally {

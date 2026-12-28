@@ -1,4 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const service = process.env.COUNTER_SERVICE;
 if (!service || !/^[a-z0-9-]+$/.test(service))
@@ -9,10 +11,10 @@ const config = JSON.parse(
 config.services = [
   { binding: "COUNTERS", service, entrypoint: "VrdxMetrics" },
 ];
-const directory = new URL("./.wrangler/", import.meta.url);
-mkdirSync(directory, { recursive: true });
+const output = process.argv[2] ?? fileURLToPath(new URL("./.wrangler/production.json", import.meta.url));
+mkdirSync(dirname(output), { recursive: true });
 config.main = "../" + config.main;
 config.assets.directory = "../" + config.assets.directory;
-writeFileSync(new URL("production.json", directory), JSON.stringify(config), {
+writeFileSync(output, JSON.stringify(config), {
   mode: 0o600,
 });

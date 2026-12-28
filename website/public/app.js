@@ -207,12 +207,12 @@ function renderGraph(matches) {
     for (const record of records) {
       if (!matches.includes(record)) continue;
       const item = node("li");
+      if (record.depends_on.includes(dependency.id)) item.classList.add("depends-on");
       const button = makeButton("graph-node", "", () => {
         selectDecision(record.id);
         if (matchMedia("(max-width: 46rem)").matches) {
-          const inspector = document.querySelector(".inspector");
-          inspector.focus({ preventScroll: true });
-          inspector.scrollIntoView({ block: "start" });
+          el("inspector-title").focus({ preventScroll: true });
+          document.querySelector(".inspector").scrollIntoView({ block: "start" });
         }
       });
       button.dataset.id = record.id;
@@ -336,6 +336,9 @@ function startAt(index) {
   announce(chain[index].title);
 }
 el("reset-demo").addEventListener("click", () => startAt(0));
+document.querySelector(".to-map").addEventListener("click", () => {
+  el("filters-toggle").focus({ preventScroll: true });
+});
 for (const link of document.querySelectorAll("[data-stop]")) {
   link.addEventListener("click", () => {
     const index = Number(link.dataset.stop);
@@ -361,6 +364,7 @@ for (const tab of ["decision", "source"]) {
 el("demo").addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === "Escape") {
+    if (el("filters").hidden && !hasActiveFilters()) return;
     if (event.target === el("search")) el("filters-toggle").focus();
     else {
       clearFilters();
@@ -379,7 +383,8 @@ el("demo").addEventListener("keydown", (event) => {
   } else if (event.key === "f") {
     const target = nextReplacement(graphData, state.selectedId) || previousReplaced(graphData, state.selectedId);
     if (target) selectDecision(target.id, "follow");
-  } else if (["j", "k", "ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(event.key)) {
+  } else if (el("map-canvas").contains(event.target) &&
+      ["j", "k", "ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(event.key)) {
     const buttons = [...el("graph").querySelectorAll("button")];
     if (!buttons.length) return;
     event.preventDefault();
