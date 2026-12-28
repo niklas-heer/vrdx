@@ -215,9 +215,9 @@ vrdx new --from-json - --json <<'JSON'
 JSON
 ```
 
-`context` finds records by the words in the question. It adds the decisions they link to and every
-replacement, so an agent never sees an outdated choice without its successor. It matches words, not
-meaning, and it calls no AI service.
+`context` finds records by the words in the question. It adds the decisions they link to and the
+replacements of all these records, so an agent sees what applies today. Links that lead further
+are listed with a title and status only. It matches words, not meaning, and it calls no AI service.
 
 For an AI chat without command line access, `vrdx prompt "Cache for one minute"` prints a prompt to
 paste. The [AI guide](docs/ai-guide.md) covers the whole workflow.
@@ -244,7 +244,8 @@ paste. The [AI guide](docs/ai-guide.md) covers the whole workflow.
 | `prompt "Title"` | Print a prompt for an AI chat |
 | `guide` | Explain the format and writing conventions |
 
-Every command accepts `--dir PATH` for a folder other than `decisions/`, and `--json` for scripts.
+Every command accepts `--dir PATH` for a folder other than `decisions/`. For scripts, add `--json`;
+only `new --edit` does not support it.
 An ID can be shortened as long as it stays unique. JSON fields, error codes and exit codes are
 documented in the [format guide](docs/format.md#machine-readable-output).
 

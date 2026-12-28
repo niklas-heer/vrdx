@@ -6,7 +6,7 @@ design notes with explicit choices. `vrdx init` reports the folders it
 recognises; look for the rest. The goal is one record per past decision.
 
 1. List the sources and confirm them with the user, together with the final
-   collection folder (`decisions` below; replace it everywhere if it differs).
+   collection folder. If it is not `decisions`, change `folder` in step 5.
    If old files already sit in that folder, `vrdx new` refuses to run there.
    Ask the user whether to move them out with `git mv` in step 5 or to choose
    another folder.
@@ -43,27 +43,28 @@ recognises; look for the rest. The goal is one record per past decision.
    folder, run that `git mv` first. Run this block as a whole:
 
    ```sh
-   mkdir -p decisions
-   total=$(find decisions/ decisions-import -name '*.md' | wc -l)
+   folder="decisions"
+   mkdir -p "$folder"
+   total=$(find "$folder/" decisions-import -name '*.md' | wc -l)
    taken=$(for file in decisions-import/*.md; do
-     name="decisions/${file##*/}"
+     name="$folder/${file##*/}"
      if [ -e "$name" ] || [ -L "$name" ]; then echo "$name"; fi
    done)
    if [ -n "$taken" ]; then
      echo "Nothing was moved. These files already exist: $taken" >&2
      false
    else
-     mv -n decisions-import/*.md decisions/ &&
+     mv -n decisions-import/*.md "$folder/" &&
      rmdir decisions-import &&
-     [ "$(find decisions/ -name '*.md' | wc -l)" -eq "$total" ] &&
-     vrdx init --dir decisions &&
-     vrdx --dir decisions validate --json
+     [ "$(find "$folder/" -name '*.md' | wc -l)" -eq "$total" ] &&
+     vrdx --dir "$folder" validate --json &&
+     vrdx --dir "$folder" init
    fi
    ```
 
    If it names existing files, rename those files in `decisions-import`:
    add `-2` before `.md`, then run it again. The ID is in the header, so this is
-   safe. Check that `records` in the last reply is the number you expect. If it
+   safe. Check that `records` in the JSON reply is the number you expect. If it
    fails later, stop and compare both folders. Never overwrite a record.
 
 6. Keep the original files unless the user asks to remove them. Report the

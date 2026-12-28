@@ -119,7 +119,7 @@ run = "node website/build.mjs"
 [tasks."test-site"]
 description = "Run website unit, Worker, vrdx parity and browser tests (setup in website/README.md)"
 depends = ["site"]
-run = ["node --test website/unit.test.mjs", "node website/browser.test.cjs"]
+run = ["cargo build --locked", "node --test website/unit.test.mjs", "node website/browser.test.cjs"]
 
 [tasks."test-dashboard"]
 description = "Test the bundled dashboard in a browser (setup in website/README.md)"

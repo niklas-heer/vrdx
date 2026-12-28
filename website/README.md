@@ -6,7 +6,7 @@ Visitors can [follow the session decisions](https://vrdx.nheer.io/#demo) from Re
 
 You need Node.js 22 or newer. No Python is required. `mise run site` builds the site in `dist/website`. It checks the package version in `Cargo.toml`, compiles the examples in `website/decisions/` and renders both pages with `website/layout.html`.
 
-Install Playwright and axe-core once into `website/node_modules/`. Then run the full suite.
+Install Playwright and axe-core once into `website/node_modules/`. Then run the full suite. It builds `vrdx` first, so it also needs Rust, which `mise install` provides.
 
 ```sh
 npm ci --prefix website
