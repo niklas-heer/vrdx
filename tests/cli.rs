@@ -751,9 +751,11 @@ fn a_used_dashboard_port_has_its_own_hint() {
             .unwrap()
             .contains("vrdx dashboard --port 7879")
     );
-    // Never suggest the port that was just refused. Another program may hold it already.
-    let _taken = std::net::TcpListener::bind("127.0.0.1:7879");
-    let (_, value) = invoke(root.path(), &["dashboard", "--port", "7879"]);
-    let hint = value["error"]["hint"].as_str().unwrap();
-    assert!(hint.contains("vrdx dashboard --port 7880"), "{value}");
+    // Never suggest the port that was just refused. If another program holds this port, it could
+    // free it at any time and the dashboard would start, so the check needs its own listener.
+    if let Ok(_taken) = std::net::TcpListener::bind("127.0.0.1:7879") {
+        let (_, value) = invoke(root.path(), &["dashboard", "--port", "7879"]);
+        let hint = value["error"]["hint"].as_str().unwrap();
+        assert!(hint.contains("vrdx dashboard --port 7880"), "{value}");
+    }
 }
