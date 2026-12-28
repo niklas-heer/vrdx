@@ -314,6 +314,20 @@ fn slow_readers_do_not_block_other_requests() {
     }
 }
 
+/// A client that keeps sending after its answer cannot hold the connection open.
+#[test]
+fn a_connection_closes_soon_after_its_answer() {
+    let directory = TempDir::new().unwrap();
+    let server = Dashboard::start(directory.path());
+    let host = format!("Host: {}\r\n", server.address);
+    let mut stream = server.connect("GET", "/logo.svg", &host);
+    let closed = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        stream.write_all(b"x").is_err()
+    });
+    assert!(closed);
+}
+
 /// A browser opens several connections at once and keeps them open.
 #[test]
 fn every_connection_of_a_burst_is_answered() {

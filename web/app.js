@@ -432,27 +432,30 @@ function renderMap(found, selected, repeated = false) {
   $("loose").hidden = !loose.length;
   setText($("loose-title"), isFiltered() ? "No connections to other matches" : "Not connected");
   keyed($("loose-nodes"), loose, ({ id }) => id, createNode, (node, record) => updateNode(node, record, {}));
-  trace(null);
+  trace(tracedId());
   if (selected) renderPane(reader, selected.id);
   else reader.id = null;
   // The new height can add or remove the page's scrollbar, which changes the width.
   if (!repeated && $("graph-scroll").clientWidth !== state.mapWidth) renderMap(found, selected, true);
 }
+/** The card whose lines are highlighted: the one with keyboard focus, or the one under the pointer. */
+function tracedId() {
+  return (document.querySelector(".graph-node:focus-visible") || document.querySelector(".graph-node:hover"))?.dataset.id;
+}
 function createNode({ id }) {
   const node = button("graph-node", "", () => selectDecision(id));
   node.dataset.id = id;
-  const focused = () => document.activeElement?.matches(".graph-node:focus-visible") ? document.activeElement.dataset.id : null;
-  node.addEventListener("pointerenter", () => trace(focused() || id));
-  node.addEventListener("pointerleave", () => trace(focused()));
+  node.addEventListener("pointerenter", () => trace(tracedId()));
+  node.addEventListener("pointerleave", () => trace(tracedId()));
   node.addEventListener("focus", () => { if (node.matches(":focus-visible")) trace(id); });
   node.addEventListener("blur", () => trace(null));
   return node;
 }
 function updateNode(node, record, { selected, kinds, outside }) {
   const caption = [kinds && capitalize(kinds.join(", ")), outside && "Outside filters"].filter(Boolean).join(" · ");
+  const links = linksOf(record.id).length;
   node.setAttribute("aria-pressed", String(!!selected));
-  patch(node, JSON.stringify([record.title, record.status, record.date, caption]), () => {
-    const links = linksOf(record.id).length;
+  patch(node, JSON.stringify([record.title, record.status, record.date, caption, links]), () => {
     node.setAttribute("aria-label", `${record.title}, ${record.status}, ${caption || count(links, "connection")}. Read decision.`);
     node.title = record.title;
     const top = element("span", "node-top");

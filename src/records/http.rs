@@ -9,7 +9,7 @@ use std::{
     net::{Shutdown, TcpListener, TcpStream},
     sync::Arc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Browsers send the cookies of every local tool, whatever its port.
@@ -17,7 +17,7 @@ const MAX_HEAD: usize = 64 * 1024;
 const MAX_HEADERS: usize = 100;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_mins(1);
-/// Time for the client to close its side after the answer.
+/// Total time for the client to close its side after the answer.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 /// Two minutes, so that idle and slow connections reach their timeouts and free their files.
@@ -119,8 +119,17 @@ fn answer(
     // Closing while unread data is left, such as the body of a refused POST, would discard
     // the answer on its way to the client.
     stream.shutdown(Shutdown::Write)?;
-    stream.set_read_timeout(Some(CLOSE_TIMEOUT))?;
-    io::copy(&mut stream.take(1 << 20), &mut io::sink())?;
+    let answered = Instant::now();
+    let mut rest = [0; 4096];
+    while let Some(left) = CLOSE_TIMEOUT
+        .checked_sub(answered.elapsed())
+        .filter(|left| !left.is_zero())
+    {
+        stream.set_read_timeout(Some(left))?;
+        if stream.read(&mut rest)? == 0 {
+            break;
+        }
+    }
     Ok(())
 }
 

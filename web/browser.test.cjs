@@ -513,6 +513,22 @@ const checks = {
     await page.done();
   },
 
+  async "A refresh keeps the highlight and updates the connection count"() {
+    const directory = collection("connected", fillSmall);
+    const server = await serve(directory);
+    const page = await open(server);
+    await page.keyboard.press("Tab");
+    await node(page, 4).focus();
+    assert.match(await node(page, 4).getAttribute("aria-label"), /, 1 connection\./);
+    write(directory, 7, { links: `depends_on = ["${id(4)}"]\n` });
+    await refresh(page);
+    await node(page, 7).waitFor();
+    assert.equal(await focused(page), id(4));
+    assert.match(await node(page, 4).getAttribute("aria-label"), /, 2 connections\./);
+    assert.equal(await page.locator(".is-neighbor").count(), 2);
+    await page.done();
+  },
+
   async "The collection is named and an empty one shows the first command"({ small, empty }) {
     const page = await open(small);
     assert.equal(await page.textContent("h1"), "small");
