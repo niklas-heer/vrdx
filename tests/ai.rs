@@ -232,6 +232,20 @@ fn existing_links_in_both_directions_are_excluded_and_invalid_data_fails() {
 
 #[test]
 fn context_ignores_common_words_unless_nothing_else_remains() {
+    // "do" must not match "Adopt".
+    let small = TempDir::new().unwrap();
+    for (id, title) in [(A, "Adopt tracing"), (B, "Sign sessions into cookies")] {
+        write(
+            small.path(),
+            &format!("{id}.md"),
+            &record(id, title, Status::Accepted, &[]),
+            "",
+        );
+    }
+    let data = success(small.path(), &["context", "How do we handle sessions?"]);
+    assert_eq!(data["terms"], json!(["handle", "sessions"]));
+    assert_eq!(data["matches"][0]["id"], B);
+    assert_eq!(data["matched_count"], 1, "{data}");
     let root = TempDir::new().unwrap();
     write(
         root.path(),

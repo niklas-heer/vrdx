@@ -9,12 +9,13 @@ use std::{
 
 /// Words that say nothing about a topic, sorted for binary search. Template headings
 /// and instruction words must not turn empty records into matches.
-const STOP: [&str; 89] = [
+const STOP: [&str; 100] = [
     "a",
     "alternative",
     "alternatives",
     "an",
     "and",
+    "any",
     "are",
     "as",
     "at",
@@ -37,10 +38,14 @@ const STOP: [&str; 89] = [
     "decision",
     "decisions",
     "describe",
+    "did",
+    "do",
+    "does",
     "evidence",
     "explain",
     "for",
     "from",
+    "had",
     "has",
     "have",
     "how",
@@ -54,8 +59,10 @@ const STOP: [&str; 89] = [
     "main",
     "matters",
     "may",
+    "me",
     "mention",
     "more",
+    "my",
     "not",
     "of",
     "offs",
@@ -77,6 +84,7 @@ const STOP: [&str; 89] = [
     "the",
     "their",
     "them",
+    "there",
     "these",
     "they",
     "this",
@@ -95,10 +103,13 @@ const STOP: [&str; 89] = [
     "where",
     "which",
     "while",
+    "who",
     "why",
     "will",
     "with",
     "would",
+    "you",
+    "your",
 ];
 
 /// Scores count quarter points, so a word form always stays below an exact match.

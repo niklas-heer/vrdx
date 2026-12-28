@@ -36,6 +36,7 @@ What changed in each vrdx release, written for people who use it. Versions follo
 - `vrdx new --from-json` accepts only a JSON object, and a status must be a string in JSON and Markdown.
 - `vrdx validate` names the right file when a replaced record has the wrong status, and names every file in a replacement loop.
 - `vrdx context` no longer matches short words against the random part of an ID. Before, a question about a "DB" could rank an unrelated record first.
+- `vrdx context` ignores question words such as "do" and "does". Before, "do" also matched "Adopt".
 - `vrdx prompt` uses your `--dir` in the commands it prints.
 - `vrdx dashboard` tells you when another program uses its port, and suggests another one.
 - The dashboard always answers. Before, a page could hang while it loaded, or while another tab read slowly.
