@@ -434,6 +434,7 @@ function renderMap(found, selected, repeated = false) {
   keyed($("loose-nodes"), loose, ({ id }) => id, createNode, (node, record) => updateNode(node, record, {}));
   trace(null);
   if (selected) renderPane(reader, selected.id);
+  else reader.id = null;
   // The new height can add or remove the page's scrollbar, which changes the width.
   if (!repeated && $("graph-scroll").clientWidth !== state.mapWidth) renderMap(found, selected, true);
 }
@@ -572,9 +573,9 @@ async function loadContent(pane, changed, retry = false) {
     patch(pane.parts.body, `${id} loading`, () => [element("p", "muted", "Loading…")]);
   }
   if (cached?.version === version) return;
-  const requested = version, request = ++requests;
+  const requested = version, request = pane.contentRequest = ++requests;
+  const outdated = () => pane.id !== id || pane.contentRequest !== request;
   const fail = (reason) => {
-    if (pane.id !== id) return;
     pane.failed = true;
     if (pane.shown !== id) patch(pane.parts.body, `${id} failed ${reason}`, () => [element("p", "", "This record could not be loaded."), element("p", "muted", reason)]);
   };
@@ -582,6 +583,7 @@ async function loadContent(pane, changed, retry = false) {
     const response = await fetch(`/api/record?id=${encodeURIComponent(id)}`, { cache: "no-store" });
     const text = await response.text();
     if (!response.ok) {
+      if (outdated()) return;
       fail(response.status === 404 ? "Its file may have been removed, or vrdx could not read it." : JSON.parse(text).error.message);
       // The collection has changed since the page read it.
       if (!retry) refreshAgain();
@@ -590,6 +592,7 @@ async function loadContent(pane, changed, retry = false) {
     remember(id, { text, version: requested, request });
     if (pane.id === id) keepFocus(() => showContent((contents.get(id) || { text }).text), () => pane.scroller);
   } catch {
+    if (outdated()) return;
     fail("Check that vrdx dashboard is still running in your terminal.");
     setConnection(false);
   }
@@ -604,6 +607,7 @@ async function loadSuggestions(pane, changed) {
     const response = await fetch(`/api/suggest?id=${encodeURIComponent(id)}`, { cache: "no-store" });
     const text = await response.text();
     if (pane.id !== id || pane.suggestionRequest !== request) return;
+    if (!response.ok) pane.suggested = null;
     const suggestions = response.ok ? JSON.parse(text).data.suggestions.slice(0, 5).filter((suggestion) => state.byId.has(suggestion.decision.id)) : [];
     keepFocus(() => patch(pane.parts.suggestions, JSON.stringify([id, suggestions]), () => {
       if (!suggestions.length) return [];
@@ -774,7 +778,10 @@ async function refresh() {
       keepFocus(() => { renderNotice(); renderFilters(); render(); }, () => $("main"));
     }
     setConnection(true);
-    for (const pane of [reader, dialog]) if (pane.failed && state.byId.has(pane.id)) void loadContent(pane, false, true);
+    for (const pane of [reader, dialog]) if (pane.failed && state.byId.has(pane.id)) {
+      void loadContent(pane, false, true);
+      if (pane.parts.suggestions) void loadSuggestions(pane, false);
+    }
   } catch {
     setConnection(false);
   } finally {

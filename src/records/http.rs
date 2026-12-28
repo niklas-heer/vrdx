@@ -20,7 +20,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_mins(1);
 /// Time for the client to close its side after the answer.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_millis(50);
-const MAX_FAILURES: usize = 100;
+/// Two minutes, so that idle and slow connections reach their timeouts and free their files.
+const MAX_FAILURES: usize = 2400;
 
 pub(super) struct Request {
     pub(super) method: String,

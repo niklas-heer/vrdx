@@ -293,6 +293,44 @@ const checks = {
     await page.done();
   },
 
+  async "A late failure does not touch newer content"() {
+    const directory = collection("late-failure", fillSmall);
+    const page = await open(await serve(directory), { expectErrors: true });
+    await page.click("#cards-view");
+    let fail;
+    const failed = new Promise((resolve) => { fail = resolve; });
+    let held = false;
+    await page.route("**/api/record?*", async (route) => { held = true; await failed; await route.abort(); }, { times: 1 });
+    await card(page, 4).click();
+    while (!held) await page.waitForTimeout(10);
+    write(directory, 4, { title: "Database", tags: ["api"], body: "Rewritten." });
+    await refresh(page);
+    await page.locator("#detail .markdown", { hasText: "Rewritten." }).waitFor();
+    const gone = page.waitForEvent("requestfailed");
+    fail();
+    await gone;
+    await page.waitForTimeout(100);
+    assert.equal(await page.isVisible("#connection"), false);
+    assert.equal(await page.textContent("#detail .markdown"), "Rewritten.");
+    await page.done();
+  },
+
+  async "Nothing is loaded again for a decision that was left"() {
+    const directory = collection("left", fillSmall);
+    const page = await open(await serve(directory), { expectErrors: true });
+    fs.renameSync(directory, `${directory}-away`);
+    await node(page, 4).click();
+    await page.locator("#graph-selection .markdown", { hasText: "could not be loaded" }).waitFor();
+    await page.click("#clear-selection");
+    fs.renameSync(`${directory}-away`, directory);
+    const requests = [];
+    page.on("request", (request) => { if (request.url().includes("/api/record")) requests.push(request.url()); });
+    await refresh(page);
+    await page.waitForTimeout(100);
+    assert.deepEqual(requests, []);
+    await page.done();
+  },
+
   async "A record that disappears before it loads is explained"() {
     const directory = collection("vanishing", fillSmall);
     const page = await open(await serve(directory), { expectErrors: true });
@@ -313,6 +351,7 @@ const checks = {
     fs.renameSync(`${directory}-away`, directory);
     await refresh(page);
     await page.locator("#detail .markdown", { hasText: "New." }).waitFor(soon);
+    await page.locator('#detail [data-part="suggestions"] .relation').first().waitFor(soon);
 
     // The same holds for a record that was read before and is no longer kept.
     await page.click("#close-detail");
