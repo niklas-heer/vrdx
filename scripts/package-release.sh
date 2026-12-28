@@ -59,7 +59,8 @@ test -s error.txt
 # Serialize this cargo-test harness: a concurrent fork can briefly inherit the
 # relocation fixture's writable executable handle and cause Linux ETXTBSY.
 # Native CI uses nextest's separate processes for parallel test isolation.
-VRDX_TEST_BINARY="$smoke_dir/$archive_name/vrdx" cargo test \
+# The harness needs no debug symbols.
+CARGO_PROFILE_DEV_DEBUG=0 VRDX_TEST_BINARY="$smoke_dir/$archive_name/vrdx" cargo test \
   --locked \
   --manifest-path "$project_dir/Cargo.toml" \
   --test authoring --test cli \

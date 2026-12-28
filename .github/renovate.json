@@ -21,7 +21,7 @@
     {
       "customType": "regex",
       "description": "zig pinned in the Linux release build",
-      "managerFilePatterns": ["/^scripts/build-linux\\.sh$/"],
+      "managerFilePatterns": ["/^scripts/build-linux\\.sh$/", "/^\\.dagger/main\\.dang$/"],
       "matchStrings": ["zig@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "depNameTemplate": "ziglang/zig",
       "datasourceTemplate": "github-tags"
@@ -29,7 +29,7 @@
     {
       "customType": "regex",
       "description": "cargo-zigbuild pinned in the Linux release build",
-      "managerFilePatterns": ["/^scripts/build-linux\\.sh$/"],
+      "managerFilePatterns": ["/^scripts/build-linux\\.sh$/", "/^\\.dagger/main\\.dang$/"],
       "matchStrings": ["cargo-zigbuild@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "depNameTemplate": "rust-cross/cargo-zigbuild",
       "datasourceTemplate": "github-releases",
