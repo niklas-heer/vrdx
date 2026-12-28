@@ -313,7 +313,7 @@ async function reading(browser) {
     assert.ok(await article.locator("section li").count());
   }
   await page.click('.mast a[href="/#demo"]');
-  assert.equal(await title.textContent(), "Store sessions in Redis");
+  await title.filter({ hasText: "Store sessions in Redis" }).waitFor();
   await close(page);
 
   for (const address of ["/", "/changelog"]) {

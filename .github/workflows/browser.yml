@@ -47,3 +47,4 @@ jobs:
       - run: website/node_modules/.bin/playwright install --with-deps chromium webkit
       - run: mise run test-site
       - run: mise run test-dashboard
+        if: ${{ !cancelled() }}
