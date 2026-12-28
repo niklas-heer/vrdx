@@ -3,7 +3,10 @@
 What changed in each vrdx release, written for people who use it. Versions follow
 [Semantic Versioning](https://semver.org). Every version links to its downloads on GitHub.
 
-## Unreleased
+## 0.5.0 - 2026-12-28
+
+The dashboard has a new map and reading view, large collections are faster, and `vrdx init`
+no longer overwrites text or files you wrote yourself.
 
 ### Added
 
