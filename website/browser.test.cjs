@@ -132,6 +132,13 @@ async function desktop(browser) {
   await page.focus("#map-canvas");
   await page.keyboard.press("s");
   assert.equal(await page.isVisible("#panel-decision"), true);
+  // Focus inside the panel that disappears moves to the tab of the new one.
+  await page.locator("#panel-decision button:visible").first().focus();
+  await page.keyboard.press("s");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "tab-source");
+  await page.keyboard.press("s");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "tab-source");
+  await page.focus("#map-canvas");
   await page.keyboard.press("f");
   assert.equal(await page.textContent("#inspector-title"), "Sign sessions into cookies");
   await page.keyboard.press("j");

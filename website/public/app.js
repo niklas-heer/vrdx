@@ -167,6 +167,8 @@ function renderFilters() {
 }
 
 function switchTab(tab, { track = true } = {}) {
+  const hiding = el(tab === "source" ? "panel-decision" : "panel-source");
+  const focusLeaves = hiding.contains(document.activeElement);
   state.tab = tab;
   if (tab === "source" && track) count("source");
   el("tab-decision").setAttribute("aria-selected", String(tab === "decision"));
@@ -175,6 +177,7 @@ function switchTab(tab, { track = true } = {}) {
   el("tab-source").tabIndex = tab === "source" ? 0 : -1;
   el("panel-decision").hidden = tab !== "decision";
   el("panel-source").hidden = tab !== "source";
+  if (focusLeaves) el(`tab-${tab}`).focus();
   if (tab === "source") announce(`Viewing source Markdown for ${graphData.decisions[state.selectedId].file}.`);
 }
 

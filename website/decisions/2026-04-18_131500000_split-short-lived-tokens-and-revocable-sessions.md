@@ -11,11 +11,11 @@ depends_on = ["01JY1NHEY08PZC4TQN6HWJ2RKY"]
 
 ## Decision
 
-Issue 15-minute signed cookies paired with a rotating refresh record in Postgres so compromised sessions revoke immediately.
+Issue 15-minute signed cookies paired with a rotating refresh record in Postgres so a compromised session ends within 15 minutes of being revoked.
 
 ## Why
 
-Enterprise customers needed instant sign-out on lost laptops. Maintaining an in-memory denylist across regions grew brittle, while Postgres already stores account state and handles the low refresh volume cleanly.
+Enterprise customers needed quick sign-out on lost laptops. Maintaining an in-memory denylist across regions grew brittle, while Postgres already stores account state and handles the low refresh volume cleanly.
 
 ## Consequences
 
