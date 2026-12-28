@@ -1,4 +1,3 @@
-<!-- OPENSPEC:END -->
 # Conventions
 
 - `docs/` holds end-user documentation; contributor notes live in `CONTRIBUTING.md` and `docs/releasing.md`. Internal notes, proposals and change tracking go through OpenSpec. Do not add other Markdown notes to the repository.

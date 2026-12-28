@@ -1,8 +1,46 @@
 # Contributing to vrdx
 
-The README lists the prerequisites, the mise tasks and the Colima route for
-`mise run ci`. This page covers what those tasks exercise and how to work with
-the larger fixtures.
+This page covers the setup, what the checks exercise and how to work with the
+larger fixtures.
+
+## Set up
+
+Install [mise](https://mise.jdx.dev/installing-mise.html) and a C compiler, then run:
+
+```sh
+mise trust
+mise install
+mise run ci-native
+```
+
+If bacon fails with a `rustc` version error, your rustup default is too old: run
+`rustup update stable` and retry.
+
+| Command | Runs |
+| --- | --- |
+| `mise run ci-native` | Every check on your machine, including an installed binary |
+| `mise run ci` | The same checks in a Linux container through Dagger |
+| `mise run check`, `clippy`, `test`, `test-doc` | One check at a time |
+| `mise run build` | The optimized binary in `target/release/vrdx` |
+| `mise run bench` | Speed with 1,000 records; reports only |
+| `mise run package` | The Cargo package |
+| `mise run clean-debug` | Removes debug builds, which take several GB |
+
+`mise run ci` needs a running container engine, such as Docker Desktop, OrbStack or
+Colima. Check it with `docker info` first. No Dagger account is needed.
+
+Use [Conventional Commits](https://www.conventionalcommits.org/). Lasting technical
+choices belong in `decisions/`, and `openspec/specs/` describes the expected behavior.
+
+## Before you start
+
+Small fixes can go straight to a pull request. For a new command, a change to the
+file format or a change to the JSON output, open an issue first so we can agree on
+the approach. The maintainers track such changes as proposals in `openspec/`; you
+do not need to install anything for that.
+
+Add a line under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) when users will notice
+your change. Say what they can do now or what no longer goes wrong.
 
 ## Test suites
 
@@ -52,7 +90,7 @@ mise run package-release -- TARGET
 `TARGET` is your host's Rust target from the README table. Packaging extracts
 the archive and exercises its binary outside the checkout. A matching `vVERSION`
 tag publishes the verified archives and checksums only after the full quality
-workflow and all four platform jobs pass; see [Releasing vrdx](releasing.md).
+workflow and all four platform jobs pass; see [Releasing vrdx](docs/releasing.md).
 
 ## Agent skill
 

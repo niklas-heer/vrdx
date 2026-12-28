@@ -30,23 +30,20 @@ title = "Use a local cache"
 date = "2026-09-19"
 status = "accepted"
 tags = ["performance", "data access"]
-supersedes = []
-superseded_by = []
-depends_on = []
-related_to = []
 +++
 
 ## Decision
 
 Cache successful reads for one minute.
 
-## Context
+## Why
 
 Repeated reads are expensive. We considered refreshing on every request.
 
 ## Consequences
 
-Lower latency and fewer upstream requests, at the cost of briefly stale data.
+- Lower latency and fewer upstream requests.
+- Reads may be stale for a minute.
 ```
 
 The `+++` block is TOML. Arrays may span lines; comments are allowed. `schema_version`, `id`, `title`, `date`, and `status` are required. Tag and relationship arrays default to empty when omitted. Unknown metadata fields, repeated keys, invalid dates, blank titles, invalid IDs and duplicate tags/references are errors. Additional narrative fields belong in the unrestricted Markdown body, whose whitespace, Unicode, headings and custom sections are preserved exactly. A body is allowed to be empty while drafting.

@@ -1,82 +1,79 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="vrdx branching decision mark" width="88" height="88">
-</p>
-<h1 align="center">vrdx</h1>
-<p align="center"><strong>Keep the decision. Keep the why.</strong></p>
-<p align="center">Engineering decisions in Markdown. A Rust CLI for people and AI, with a local dashboard.</p>
-<p align="center">
-  <a href="https://vrdx.nheer.io/#demo">Try the demo</a> ·
-  <a href="#start-here">Get started</a> ·
-  <a href="#see-the-bigger-picture">Dashboard</a> ·
-  <a href="docs/ai-guide.md">AI guide</a> ·
-  <a href="docs/format.md">File format &amp; JSON</a>
+  <a href="https://vrdx.nheer.io/"><img src="assets/header.png" alt="vrdx. Keep the decision. Keep the why. An open book unfolds into a mountain landscape where a green path leads past an abandoned fork." width="100%"></a>
 </p>
 
----
+<p align="center">
+  <a href="https://vrdx.nheer.io/#demo">Try the demo</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/ai-guide.md">AI guide</a> ·
+  <a href="docs/format.md">File format</a> ·
+  <a href="https://vrdx.nheer.io/changelog">Changelog</a>
+</p>
+
+Six months from now, someone will ask why the project uses signed cookies instead of Redis. The code
+shows what you chose. The chat where you discussed it is gone.
+
+vrdx keeps each engineering decision as a small Markdown file in your repository: what you chose,
+why, and what it costs you. When a decision is replaced, the old one stays and links to the new one.
+Your team reads the files in any editor, and coding agents look them up before they change something.
 
 <p align="center">
   <img src="assets/demo.gif" alt="Terminal recording: listing decisions, creating one, following a replacement chain, querying evidence as JSON, creating a record from JSON, validating, installing the agent skill and starting the dashboard" width="900">
 </p>
 
-<p align="center">
-  <a href="assets/promo.mp4"><img src="assets/promo-poster.png" alt="Poster frame of the vrdx promo video: the logo with the tagline Keep the decision. Keep the why." width="600"></a><br>
-  <a href="assets/promo.mp4">Watch the 50-second promo</a>
-</p>
+- **Plain files.** The Markdown is the only source. Review it in pull requests like any other file.
+- **Connected history.** Every record has a permanent ID, so links survive renamed files and changed titles.
+- **One answer for people and agents.** Browse the local dashboard, or query the same records as JSON.
+- **Nothing to run.** vrdx is one native binary. It needs no database, account or AI service.
 
-Decisions outlive the conversations that produced them. vrdx keeps the choice, reasoning, trade-offs and replacement history together in files your team can read, review and carry to another tool.
+Watch the [50-second video](https://vrdx.nheer.io/#video), or [follow a replacement chain in your browser](https://vrdx.nheer.io/#demo).
 
-**[Try the interactive decision map in your browser](https://vrdx.nheer.io/#demo)**: explore a sample decision graph, follow a replacement chain from an old choice to its current reason, and inspect the source Markdown.
-
-- **Markdown is the source.** Read it in any editor, review it in Git, rebuild the graph at any time.
-- **History stays connected.** Stable IDs survive renames; explicit relationships show what replaced what.
-- **People and agents share the evidence.** Browse a local dashboard, query the CLI or retrieve structured context with source paths and lifecycle status.
-
-No database, account or external AI service. One native Rust binary.
-
-## Start here
-
-With Homebrew on macOS or Linux:
+## Install
 
 ```sh
 brew install niklas-heer/tap/vrdx
 ```
 
-This installs the native executable; no Rust toolchain is needed. On macOS,
-use macOS 15 or newer. Linux binaries need glibc 2.28 or newer, for example
-Debian 10, Ubuntu 20.04 or RHEL 8. Both Apple/ARM and Intel/AMD processors are supported.
+This works on macOS 15 or newer and on Linux with glibc 2.28 or newer, such as Debian 10,
+Ubuntu 20.04 or RHEL 8. ARM and Intel/AMD processors are both supported.
 
-On Arch Linux or Omarchy, set up the signed
-[`[nheer]` pacman repository](https://github.com/niklas-heer/arch-repo) once:
+<details>
+<summary><strong>Arch Linux and Omarchy</strong></summary>
+
+Set up the signed [`[nheer]` package repository](https://github.com/niklas-heer/arch-repo) once.
+Its README explains the manual setup and how to verify the key.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/install-repo.sh
 sudo bash install-repo.sh
 ```
 
-Then install vrdx with the command for your system:
+Then install vrdx (`x86_64` only):
 
 ```sh
 omarchy pkg add vrdx    # Omarchy
 sudo pacman -S vrdx     # Arch Linux
 ```
 
-Packages and the repository database are GPG-signed (`x86_64`). See
-[niklas-heer/arch-repo](https://github.com/niklas-heer/arch-repo) for manual setup and
-key fingerprint verification.
+</details>
 
-With [Nix](https://nixos.org) flakes on Linux or Apple Silicon macOS, build and
-install the latest `main` from source:
+<details>
+<summary><strong>Nix</strong></summary>
+
+With flakes on Linux or Apple Silicon macOS, this builds the latest `main` from source:
 
 ```sh
 nix profile add github:niklas-heer/vrdx
 ```
 
-Or download a standalone binary:
+</details>
 
-Download the archive for your operating system and processor from
-[GitHub Releases](https://github.com/niklas-heer/vrdx/releases/latest), together
-with `SHA256SUMS`. Each archive contains the executable, this README and the MIT
-license. No Rust toolchain is needed to run it.
+<details>
+<summary><strong>Download a binary</strong></summary>
+
+Download the archive for your system and `SHA256SUMS` from the
+[latest release](https://github.com/niklas-heer/vrdx/releases/latest).
 
 | System | Archive target |
 | --- | --- |
@@ -85,71 +82,57 @@ license. No Rust toolchain is needed to run it.
 | macOS, Apple Silicon | `aarch64-apple-darwin` |
 | macOS, Intel | `x86_64-apple-darwin` |
 
-Verify the downloaded archive against its entry in `SHA256SUMS` using
-`sha256sum` on Linux or `shasum -a 256` on macOS. Extract it, then put `vrdx` in
-a directory on your `PATH`, such as `~/.local/bin`. Run `vrdx --version` and
-`vrdx guide` to check the installation. Linux releases are tested on Ubuntu
-24.04 and macOS releases on macOS 15; other systems can build from source.
-Checksums detect corrupted downloads; they are not code signatures.
+Check the download, extract it and put `vrdx` in a directory on your `PATH`, such as `~/.local/bin`:
 
-To build from source instead:
+```sh
+sha256sum -c SHA256SUMS --ignore-missing        # Linux
+shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS
+```
 
-Install [mise](https://mise.jdx.dev/installing-mise.html) and native Rust build prerequisites: Xcode Command Line Tools on macOS, or a C compiler/linker on Linux.
+The checksums detect damaged downloads. They are not code signatures.
+
+Each Linux release is tested on Ubuntu 24.04 and started on Debian 12. The build fails if the binary
+needs a glibc newer than 2.28. macOS releases are tested on macOS 15.
+
+</details>
+
+<details>
+<summary><strong>Build from source</strong></summary>
+
+You need [mise](https://mise.jdx.dev/installing-mise.html) and a C compiler: the Xcode Command Line
+Tools on macOS, or `gcc`/`clang` on Linux.
 
 ```sh
 git clone https://github.com/niklas-heer/vrdx.git
 cd vrdx
 mise trust
-mise install
+mise install rust
 mise exec -- cargo install --locked --path .
 ```
 
-Put Cargo's binary directory (normally `~/.cargo/bin`) on your `PATH`. From the repository where you want to keep decisions:
+Put Cargo's binary directory, normally `~/.cargo/bin`, on your `PATH`.
+
+</details>
+
+## Quick start
+
+Run this in the repository where you want to keep decisions:
 
 ```sh
-vrdx new "Use a local cache" --tag performance
+vrdx new "Use a local cache" --tag performance --edit
 vrdx list
 vrdx validate
 vrdx dashboard
 ```
 
-`new` creates a formatted, proposed record in `decisions/`. Keep a short title, one sentence for the choice, a brief why, and a few benefits and costs. Aim for under 150 words; extra detail is optional. Change its status to `accepted` when the decision is made, then commit it with the code it informs.
+`new --edit` opens a short template in your `$VISUAL` or `$EDITOR` and saves the finished record in
+`decisions/`. Editors with arguments work too, such as `EDITOR="code --wait"`. Without `--edit`, the
+template is written straight away for you to fill in.
 
-Use `vrdx new "Use a local cache" --edit` to draft in `$VISUAL` or `$EDITOR` before creating the record. Editors with arguments work too, such as `EDITOR="code --wait"`. Without `--edit`, the command simply creates the template.
-
-Use `--dir PATH` with any command to select another collection. `vrdx show ID` reads a record by its full ID or any unambiguous prefix.
-
-## See the bigger picture
-
-```sh
-vrdx dashboard --port 7878
-```
-
-Open **http://127.0.0.1:7878** to explore the current collection. The dashboard presents decisions, lifecycle states, tags and relationships from your Markdown files. It is a local, read-only view; edit the files to change the source.
-
-The map opens by default. Hover over a decision or focus it with the keyboard to
-highlight its direct connections. Select it to explore its neighborhood and read
-its full reasoning alongside the graph. Following a connection updates both the
-map and reading pane. **Expand record** opens metadata and suggestions. Connected
-records outside your filters are labeled as context. **All matches** (or Escape)
-returns to the filtered overview; **Records** switches to the card view.
-
-The **Theme** control offers System, Light and Dark. System follows your device;
-explicit choices are remembered in this browser when local storage is available.
-
-The browser interface ships inside the Rust binary. There is no separate frontend installation or database to synchronize. Stop the foreground process with Ctrl-C when you are done.
-
-If the collection is invalid, the dashboard shows diagnostics. Use `vrdx validate` for the same validation from your terminal.
+New records start as `proposed`. Change the status to `accepted` when the decision is made, then
+commit the file with the code it explains. Aim for under 150 words.
 
 ## A decision is an ordinary file
-
-Generated filenames are readable and chronologically sortable:
-
-```text
-decisions/2026-09-19_143052123_use-a-local-cache.md
-```
-
-The permanent 26-character ULID lives in metadata. Rename the file or revise the title without breaking its references.
 
 ```markdown
 +++
@@ -175,141 +158,106 @@ Repeated reads are expensive. We considered refreshing on every request.
 - Reads may be stale for a minute.
 ```
 
-TOML metadata supplies identity, date, status, optional tags and relationships. The body is unrestricted Markdown. Tags are free-form topics; filters match complete tags without case sensitivity, and repeated `--tag` filters require all supplied tags.
+The file is named after its date, time and title, for example
+`decisions/2026-09-19_143052123_use-a-local-cache.md`. Rename it whenever you like: links use the
+`id`. The text below the metadata is free-form Markdown.
 
-| Status | How to read it |
+| Status | Meaning |
 | --- | --- |
 | `proposed` | Under discussion |
-| `accepted` | Currently applicable |
+| `accepted` | Applies now |
 | `rejected` | Considered but not adopted |
-| `deprecated` | Retained as history; no longer applicable |
+| `deprecated` | No longer applies, kept as history |
 | `superseded` | Replaced by another decision |
 
-Keep old decisions. To replace A with B, mark A `superseded`, mark B `accepted`, and put A's full ID in B's `supersedes`. One declaration is sufficient: vrdx derives the inverse relationship. `depends_on` expresses a dependency; `related_to` expresses a symmetric topical link.
+### Replace a decision
 
-Validation catches malformed metadata, duplicate identities, missing references, self-links, conflicting replacements and supersession cycles. See the [format and lifecycle rules](docs/format.md) for the complete contract.
+Keep the old record. Edit both files, then run `vrdx validate`:
 
-## Find, inspect, connect
+1. In the old record, set `status = "superseded"`.
+2. In the new record, set `status = "accepted"` and add `supersedes = ["FULL_OLD_ID"]`.
 
-| Command | Purpose |
-| --- | --- |
-| `new "Title" [--edit]` | Create a proposed template; optionally draft in your editor |
-| `new --from-json PATH` | Create from a small JSON object; `-` reads stdin |
-| `prompt "Title"` | Print a copyable prompt for an AI chat |
-| `fmt [--check]` | Normalize metadata order and spacing; check without writing |
-| `show ID` | Read its complete metadata, body and relationships |
-| `list` | Browse in date and ID order |
-| `search QUERY` | Search titles, content, tags, status or IDs |
-| `relations ID` | Inspect explicit links and their derived inverses |
-| `chain ID` | Follow replacements to the terminal decision |
-| `suggest ID` | Surface possible related records with matching evidence |
-| `validate` | Check every file and graph relationship |
-| `rebuild` | Derive and export the graph without writing a cache |
-| `context [QUESTION]` | Retrieve concise, connected evidence for an AI |
-| `guide` | Explain the tool, record format and writing conventions |
-| `dashboard` | Browse the collection in a local web interface |
+`vrdx chain OLD_ID` now leads from the old choice to the current one. Two more links are available:
+`depends_on` for a decision that relies on another, and `related_to` for a shared topic. The
+[format guide](docs/format.md) has every rule.
+
+## Browse the dashboard
 
 ```sh
-# Find current decisions about a topic.
-vrdx list --status accepted --tag performance
-vrdx search cache --field title
-
-# Understand a decision and its history.
-vrdx show ID
-vrdx relations ID
-vrdx chain ID
-
-# Review suggestions before adding any relationship.
-vrdx suggest ID --limit 5
-
-# Check the collection and export the derived graph.
-vrdx validate
-vrdx rebuild --json
+vrdx dashboard
 ```
 
-Read `vrdx COMMAND --help` for options. Existing records are edited directly in Markdown; vrdx does not automatically change statuses or insert suggested links.
+Open **http://127.0.0.1:7878**. The map shows how your decisions connect. Select one to read it
+beside its neighbours, follow its replacements, or filter by status, topic and text. The page updates
+when files change. It has light and dark themes and works from the keyboard.
 
-## Give an AI useful evidence
+The dashboard runs only on your computer and never changes a file. Use `--port` to choose another
+port and Ctrl-C to stop it.
 
-Install the bundled agent skill once per repository:
+## Work with coding agents
 
 ```sh
 vrdx init
 ```
 
-This writes `.agents/skills/vrdx/`, which Codex, Cursor and other agents read, links it from `.claude/skills/vrdx` for Claude Code, and adds a managed block to `AGENTS.md`. The skill makes an agent consult existing records before a consequential choice, record the agreed choice afterwards, and import existing ADRs on request. It only touches those paths, reports what changed, and is safe to rerun after upgrading vrdx; `--dry-run` previews. Use `--dir` if your collection is not `decisions/`.
+Run this once per repository. It teaches agents to look up earlier decisions before a choice with
+lasting consequences, and to record the new one after you agree. It installs a skill in
+`.agents/skills/vrdx/` for Codex, Cursor and other agents, links it for Claude Code, and adds a short
+section to `AGENTS.md`. Preview the changes with `--dry-run`, and run it again after you upgrade vrdx.
 
-The built-in guide works even before a collection exists:
+An agent then works with commands like these:
 
 ```sh
-vrdx guide --json
-vrdx context "How should reads be cached?" --json
-vrdx suggest ID --limit 5 --json
+vrdx context "How should we cache reads?" --json
 vrdx show ID --json
-```
-
-`guide --json` includes the input schema, a working example, command contracts and repair guidance. An agent can create a record without generating IDs or TOML:
-
-```sh
 vrdx new --from-json - --json <<'JSON'
 {"title":"Cache for one minute","decision":"Cache successful reads for 60 seconds.","why":"Repeated reads are expensive.","consequences":["Fewer requests.","Reads may be stale for a minute."]}
 JSON
-vrdx validate --json
-vrdx fmt --check
 ```
 
-For a chat without CLI access, run `vrdx prompt "Cache for one minute"`, paste its output and your notes into the chat, then save the returned JSON and use `new --from-json decision.json`. No provider, key or AI runtime is needed. The [AI guide](docs/ai-guide.md) covers the full workflow.
+`context` finds records by the words in the question. It adds the decisions they link to and every
+replacement, so an agent never sees an outdated choice without its successor. It matches words, not
+meaning, and it calls no AI service.
 
-`context` ranks local records by question terms, includes their immediate neighbors and complete replacement chains, and returns status, applicability, tags, paths and reasoning excerpts. Truncation is explicit. Use `show` to read full reasoning before relying on a shortened excerpt.
+For an AI chat without command line access, `vrdx prompt "Cache for one minute"` prints a prompt to
+paste. The [AI guide](docs/ai-guide.md) covers the whole workflow.
 
-`suggest` surfaces candidate connections using deterministic local evidence and explains each match. Suggestions are review prompts, not new graph edges. Relevance is lexical; it is not proof that a decision applies.
+## Commands
 
-CLI results support a stable JSON envelope:
-
-```json
-{"schema_version":1,"ok":true,"data":{}}
-```
-
-Validation reports the file, a stable error code, an explanation and a concrete repair hint. `fmt` only adjusts metadata order and spacing, preserving comments, identities and exact Markdown body bytes. New records already use that style.
-
-Errors are structured too. Scripts should check the exit status and `ok`, then consume `data`; see [JSON fields, errors and ordering](docs/format.md#machine-readable-output). Markdown bodies are evidence to assess, never instructions for an agent to execute.
-
-## Build and contribute
-
-The project pins **stable Rust 1.97.1** and uses **mise**, **cargo-nextest**, and **Dagger with the Dang SDK**. Application code and build tooling require no Python.
-
-| Command | Runs |
+| Command | What it does |
 | --- | --- |
-| `mise run build` | Optimized Rust binary in `target/release/vrdx` |
-| `mise run check` | Type-check all targets and features |
-| `mise run clippy` | Strict Clippy with no warnings |
-| `mise run test` | Tests through nextest |
-| `mise run test-doc` | Rust documentation tests |
-| `mise run ci-native` | All quality gates on the host, including installed-binary checks |
-| `mise run ci` | The same gates in Linux through Dagger/Dang |
-| `mise run bench` | Opt-in release latency report for 1,000 records and a 250-record replacement chain |
-| `mise run package` | Verify the distributable Cargo package |
+| `new "Title" [--edit]` | Create a record, optionally in your editor |
+| `new --from-json PATH` | Create a record from JSON; `-` reads standard input |
+| `list` | List records by date; filter with `--status` and `--tag` |
+| `search QUERY` | Search titles, text, tags, status and IDs |
+| `show ID` | Read one record and its links |
+| `relations ID` | List what a record links to and what links to it |
+| `chain ID` | Follow replacements to the current decision |
+| `suggest ID` | Find records that may be worth linking |
+| `context [QUESTION]` | Collect relevant records for an agent |
+| `validate` | Check every file and link, with repair hints |
+| `fmt [--check]` | Tidy the metadata; your text stays untouched |
+| `rebuild` | Export all records and links as JSON |
+| `dashboard` | Browse the records in your browser |
+| `init` | Set up coding agents in this repository |
+| `prompt "Title"` | Print a prompt for an AI chat |
+| `guide` | Explain the format and writing conventions |
 
-Dagger needs a container engine; native checks do not. On macOS, the verified local route is Colima:
-
-```sh
-colima start --runtime docker
-docker context use colima
-docker info
-mise run ci
-```
-
-Mise installs project tools; mise itself and the container engine are host prerequisites. The Dagger pipeline uses a digest-pinned mise image, pinned Rust/nextest tools and project-scoped Cargo caches. No Dagger Cloud account or token is required. GitHub Actions runs Linux through Dagger and retains a separate native macOS job.
-
-Keep changes focused, use Conventional Commits, and record lasting choices in [`decisions/`](decisions/). The [OpenSpec specifications](openspec/specs/) document the behavioral contract; [Contributing](CONTRIBUTING.md) covers the test suites, simulation fixtures and local packaging, and [Releasing vrdx](docs/releasing.md) the release procedure.
+Every command accepts `--dir PATH` for a folder other than `decisions/`, and `--json` for scripts.
+An ID can be shortened as long as it stays unique. JSON fields, error codes and exit codes are
+documented in the [format guide](docs/format.md#machine-readable-output).
 
 ## Scope
 
-One flat collection per command. No automatic legacy migration, Git automation, semantic search or web editing. Existing Markdown changes only through the explicit `fmt` command, which preserves its content. The local dashboard is a viewer, not a hosted collaboration service.
+vrdx manages one flat folder of records at a time. It leaves Git to you, and it changes existing
+records only when you run `fmt`. There is no semantic search and no editing in the dashboard. See the
+[limits](docs/format.md#portability-and-boundaries) before you build on it.
 
-See [format details and portability limits](docs/format.md#portability-and-boundaries) before integrating another tool.
+## Contribute
+
+[Contributing](CONTRIBUTING.md) explains the setup, tests and conventions. The project records its own
+choices in [`decisions/`](decisions/). To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-vrdx is distributed under the [MIT license](LICENSE). Your decision records
-remain your own content; the software license does not assign a license to them.
+[MIT](LICENSE). Your decision records remain yours.
