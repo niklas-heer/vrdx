@@ -5,6 +5,7 @@
 <p align="center"><strong>Keep the decision. Keep the why.</strong></p>
 <p align="center">Engineering decisions in Markdown. A Rust CLI for people and AI, with a local dashboard.</p>
 <p align="center">
+  <a href="https://vrdx.nheer.io/#demo">Try the demo</a> ·
   <a href="#start-here">Get started</a> ·
   <a href="#see-the-bigger-picture">Dashboard</a> ·
   <a href="docs/ai-guide.md">AI guide</a> ·
@@ -23,6 +24,8 @@
 </p>
 
 Decisions outlive the conversations that produced them. vrdx keeps the choice, reasoning, trade-offs and replacement history together in files your team can read, review and carry to another tool.
+
+**[Try the interactive decision map in your browser](https://vrdx.nheer.io/#demo)**: explore a sample decision graph, follow a replacement chain from an old choice to its current reason, and inspect the source Markdown.
 
 - **Markdown is the source.** Read it in any editor, review it in Git, rebuild the graph at any time.
 - **History stays connected.** Stable IDs survive renames; explicit relationships show what replaced what.
