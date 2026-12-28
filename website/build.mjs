@@ -3,6 +3,9 @@ import { cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { escapeHtml, parseChangelog, renderChangelog } from "./changelog.mjs";
+import { replacementChainFrom } from "./public/graph.js";
+
 const RELATION_ORDER = { supersedes: 0, depends_on: 1, related_to: 2 };
 
 function parseStringArray(raw) {
@@ -89,19 +92,42 @@ export function build() {
   if (!version) throw Error("Cargo.toml has no version");
 
   const collection = loadCollection(at("decisions"));
+  const startId = "01JNGADM503XR7Q2WKH9TB5FMV";
+  const chain = replacementChainFrom(collection, startId);
+  const releases = parseChangelog(readFileSync(at("../CHANGELOG.md"), "utf8"), version);
   const out = at("../dist/website");
   rmSync(out, { recursive: true, force: true });
   cpSync(at("public"), out, { recursive: true });
+  for (const file of ["fraunces.woff2", "bricolage-grotesque.woff2", "OFL.txt"])
+    cpSync(at("../assets/header/" + file), join(out, file));
   cpSync(at("../assets/logo.svg"), join(out, "logo.svg"));
   cpSync(at("../assets/promo.mp4"), join(out, "promo.mp4"));
   cpSync(at("../assets/promo-poster.png"), join(out, "promo-poster.png"));
 
-  const indexPath = join(out, "index.html");
-  writeFileSync(indexPath, readFileSync(indexPath, "utf8").replaceAll("{{version}}", version));
+  const layout = readFileSync(at("layout.html"), "utf8");
+  function page(slug, title, description, content) {
+    const values = {
+      slug, title, description, content, version,
+      current: slug ? 'aria-current="page"' : "",
+      script: slug ? "" : '<script src="/app.js" type="module"></script>',
+    };
+    writeFileSync(join(out, (slug || "index") + ".html"),
+      layout.replace(/{{(\w+)}}/g, (_, key) => values[key]));
+  }
+  const home = readFileSync(at("public/index.html"), "utf8")
+    .replaceAll("{{version}}", version)
+    .replace("{{records}}", () => chain.map(({ title, raw }) =>
+      `<details><summary>${escapeHtml(title)}</summary><pre>${escapeHtml(raw)}</pre></details>`
+    ).join(""));
+  page("", "vrdx | Engineering decisions in Markdown",
+    "Keep the decision. Keep the why. Trace decisions through Git, explore the local dashboard and give coding agents the reasoning behind your choices.", home);
+  page("changelog", "Changelog | vrdx",
+    "Read the changes in every vrdx release and download binaries for macOS and Linux.",
+    renderChangelog(releases));
 
   const payload = {
     version,
-    startId: "01JNGADM503XR7Q2WKH9TB5FMV",
+    startId,
     decisions: collection.decisions,
     edges: collection.edges,
   };

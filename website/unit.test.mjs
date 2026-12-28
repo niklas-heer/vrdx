@@ -4,6 +4,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { loadCollection } from "./build.mjs";
+import { parseChangelog, renderChangelog } from "./changelog.mjs";
 import {
   allTags,
   filterDecisions,
@@ -215,4 +216,89 @@ test("the production configuration needs a Worker name and keeps it out of Git",
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, false);
   assert.deepEqual(config.routes, [{ pattern: "vrdx.nheer.io", custom_domain: true }]);
+});
+
+const sampleRelease = `# Changelog
+
+## Unreleased
+
+## 0.4.10 - 2026-12-27
+
+The <new> "CLI" now works on Linux & macOS.
+
+### Added
+
+- Try \`vrdx <cmd>\` in your shell.
+  See [#4](https://github.com/niklas-heer/vrdx/pull/4).
+- [unsafe](javascript:alert) <img src=x onerror=alert()>.
+
+### Removed
+
+- An old command.
+`;
+
+test("changelog handles code, wrapped bullets, links and untrusted text", () => {
+  const releases = parseChangelog(sampleRelease.replaceAll("\n", "\r\n"), "0.4.10");
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].groups[0].items.length, 2);
+  const html = renderChangelog(releases);
+  assert.doesNotMatch(html, /Unreleased|<img|href="javascript:|<new>/);
+  assert.match(html, /&lt;new&gt; &quot;CLI&quot; now works on Linux &amp; macOS/);
+  assert.match(html, /<code>vrdx &lt;cmd&gt;<\/code>/);
+  assert.match(html, /href="https:\/\/github.com\/niklas-heer\/vrdx\/pull\/4" data-count="github">#4/);
+  assert.match(html, /href="#v0.4.10"/);
+  assert.match(html, /releases\/tag\/v0.4.10/);
+});
+
+test("pending changes have their own anchor and never take over Latest", () => {
+  const notes = sampleRelease.replace("## Unreleased", "## Unreleased\n\n### Changed\n\n- A new default.");
+  const html = renderChangelog(parseChangelog(notes, "0.4.10"));
+  const [unreleased, current] = html.split('<article id="v0.4.10"');
+  assert.match(unreleased, /id="unreleased"/);
+  assert.match(unreleased, /A new default/);
+  assert.doesNotMatch(unreleased, /Latest|releases\/tag|<time/);
+  assert.match(current, /Latest/);
+});
+
+test("changelog rejects bad syntax, missing entries, wrong order and Cargo version drift", () => {
+  for (const [source, why] of [
+    ["# Changelog\n\n## Unreleased", /no releases/],
+    [sampleRelease.replace("0.4.10", "0.4.11"), /0\.4\.11 differs from Cargo.toml 0\.4\.10/],
+    [sampleRelease.replace("2026-12-27", "2026-02-30"), /invalid date/],
+    [sampleRelease.replace(" - ", " / "), /unexpected heading/],
+    [sampleRelease.replace("### Added", "### Other"), /unexpected heading/],
+    [sampleRelease.replace("### Added", ""), /grouped change/],
+    [sampleRelease.replace(/^The .+$/m, ""), /missing summary/],
+    [sampleRelease.replace("- An old command.", ""), /missing changes/],
+    [sampleRelease + "## 0.4.10 - 2026-12-20", /newest first/],
+    [sampleRelease + "## 0.5.0 - 2026-12-20", /newest first/],
+  ]) assert.throws(() => parseChangelog(source, "0.4.10"), why);
+});
+
+test("website release history, discovery metadata and version links match the repository", () => {
+  const version = /^version = "(.+)"$/m.exec(readFileSync(rootDir + "Cargo.toml", "utf8"))[1];
+  const releases = parseChangelog(readFileSync(rootDir + "CHANGELOG.md", "utf8"), version);
+  const read = (file) => readFileSync(rootDir + "dist/website/" + file, "utf8");
+  const history = read("changelog.html");
+  assert.ok(history.includes(renderChangelog(releases)));
+  assert.ok(read("index.html").includes(`href="/changelog#v${version}"`));
+  assert.match(read("robots.txt"), /Sitemap: https:\/\/vrdx.nheer.io\/sitemap.xml/);
+  for (const slug of ["", "changelog"]) {
+    const url = "https://vrdx.nheer.io/" + slug;
+    assert.ok(read("sitemap.xml").includes(`<loc>${url}</loc>`));
+    const page = read((slug || "index") + ".html");
+    assert.ok(page.includes(`rel="canonical" href="${url}"`));
+    assert.ok(page.includes(`property="og:url" content="${url}"`));
+    assert.ok(page.includes('property="og:image" content="https://vrdx.nheer.io/social.png"'));
+    assert.doesNotMatch(page, /{{\w+}}|<style| style=|<script(?! src=)/);
+  }
+});
+
+test("agent example selects the current decision from real vrdx context output", () => {
+  const { data } = JSON.parse(execFileSync(findVrdxBinary(),
+    ["context", "sessions", "--json", "--dir", decisionsDir], { encoding: "utf8" }));
+  const current = data.decisions.filter((d) => d.applies && d.tags.includes("sessions"));
+  const page = readFileSync(rootDir + "dist/website/index.html", "utf8");
+  const output = /<pre id="output">([\s\S]+?)<\/pre>/.exec(page)[1].replace(/<[^>]+>/g, "");
+  assert.deepEqual([JSON.parse(output)], current.map(({ title, status, applies }) => ({ title, status, applies })));
 });

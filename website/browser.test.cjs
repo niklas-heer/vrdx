@@ -13,6 +13,8 @@ const types = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".webp": "image/webp",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".mp4": "video/mp4",
@@ -34,7 +36,7 @@ async function open(browser, options = {}, address = "/") {
     const policy = fs.readFileSync(path.join(root, "_headers"), "utf8").match(/Content-Security-Policy: (.*)/)[1];
     await page.route(origin + "/**", (route) => {
       const name = new URL(route.request().url()).pathname;
-      const file = path.join(root, name === "/" ? "index.html" : name);
+      const file = path.join(root, name === "/" ? "index.html" : name === "/changelog" ? "changelog.html" : name);
       if (!fs.existsSync(file)) {
         return route.fulfill({
           status: 404,
@@ -77,7 +79,9 @@ async function open(browser, options = {}, address = "/") {
   if (options.before) await page.addInitScript(options.before, options.argument);
   const response = await page.goto(origin + address);
   assert.equal(response.status(), 200);
-  await page.waitForSelector("#graph .graph-node");
+  if (!address.startsWith("/changelog") && options.javaScriptEnabled !== false)
+    await page.waitForSelector("#graph .graph-node");
+  await page.evaluate(() => document.fonts.ready);
   return page;
 }
 
@@ -137,6 +141,7 @@ async function desktop(browser) {
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#graph .graph-node").count(), 7);
 
+  await page.click("#filters-toggle");
   // Filter by status and topic tags, check outside-filter context badge.
   await page.click('[data-status-filter="rejected"]');
   assert.equal(await page.locator("#graph .graph-node").count(), 1);
@@ -167,6 +172,7 @@ async function mobile(browser, name, options) {
   assert.match(await page.textContent("#source-code"), /01K9W4B8T0Q7ZH4NDM8XK2TR6V/);
   await shot(page, name + "-1");
 
+  await page.locator("#filters-toggle").tap();
   await page.locator('[data-status-filter="proposed"]').tap();
   assert.equal(await page.locator("#graph .graph-node").count(), 1);
   await page.locator("#reset-demo").tap();
@@ -178,6 +184,11 @@ async function mobile(browser, name, options) {
   }
   await shot(page, name + "-2", { fullPage: true });
   await close(page);
+}
+
+async function expandInstall(page) {
+  for (const summary of await page.locator("#install details summary").all())
+    if (!await summary.evaluate((s) => s.parentElement.open)) await summary.click();
 }
 
 async function layoutAndLinks(browser) {
@@ -198,10 +209,17 @@ async function layoutAndLinks(browser) {
   assert.equal(await video.getAttribute("poster"), "/promo-poster.png");
   assert.equal(await video.locator("source").getAttribute("src"), "/promo.mp4");
   assert.notEqual(await video.getAttribute("controls"), null);
+  await video.evaluate(async (media) => {
+    media.muted = true;
+    await media.play();
+  });
+  await page.waitForFunction(() => document.getElementById("promo-video").currentTime > 0);
+  await video.evaluate((media) => media.pause());
 
+  await expandInstall(page);
   // Copyable install commands.
   const copyButtons = await page.locator("[data-copy]").all();
-  assert.ok(copyButtons.length >= 3);
+  assert.ok(copyButtons.length >= 7);
   for (const button of copyButtons) {
     await button.click();
     const expected = (await button.locator("xpath=preceding-sibling::pre").textContent()).trim();
@@ -222,6 +240,94 @@ async function layoutAndLinks(browser) {
   assert.equal(await page.locator("link[rel=canonical]").getAttribute("href"), origin + "/");
 
   await close(page);
+}
+
+async function reading(browser) {
+  const page = await open(browser);
+  const title = page.locator("#inspector-title");
+  for (const [stop, label] of ["Store sessions in Redis", "Sign sessions into cookies",
+    "Split short-lived tokens and revocable sessions"].entries()) {
+    await page.locator(`[data-stop="${stop}"]`).click();
+    assert.equal(new URL(page.url()).hash, "#demo");
+    assert.equal(await title.textContent(), label);
+    await page.locator("#tab-decision").press("ArrowRight");
+    assert.equal(await page.isVisible("#panel-source"), true);
+    const file = await page.textContent("#source-path");
+    assert.equal(await page.textContent("#source-code"), fs.readFileSync(path.join(__dirname, file), "utf8"));
+    await page.locator("#tab-source").press("ArrowLeft");
+    assert.equal(await page.isVisible("#panel-decision"), true);
+  }
+  await page.selectOption("#theme", "dark");
+  await page.click(".mast .version");
+  const version = "v" + await page.getAttribute("body", "data-version");
+  assert.equal(page.url(), origin + "/changelog#" + version);
+  assert.equal(await page.getAttribute("html", "data-theme"), "dark");
+  assert.equal(await page.locator("article:target h2").textContent(), version);
+  assert.equal(await page.locator("link[rel=canonical]").getAttribute("href"), origin + "/changelog");
+  const versions = [...fs.readFileSync(path.join(__dirname, "../CHANGELOG.md"), "utf8")
+    .matchAll(/^## ([\d.]+) - (\d{4}-\d{2}-\d{2})$/gm)];
+  assert.equal(await page.locator("article time").count(), versions.length);
+  for (const [, number, date] of versions) {
+    const id = "v" + number;
+    await page.locator(`#versions a[href="#${id}"]`).click();
+    const article = page.locator("article:target");
+    assert.equal(await article.getAttribute("id"), id);
+    assert.equal(await article.locator("time").getAttribute("datetime"), date);
+    assert.equal(await article.locator("h2 a").getAttribute("href"), "#" + id);
+    assert.equal(await article.locator(".download").getAttribute("href"),
+      "https://github.com/niklas-heer/vrdx/releases/tag/" + id);
+    assert.ok(await article.locator("p").textContent());
+    assert.ok(await article.locator("section li").count());
+  }
+  await page.click('.mast a[href="/#demo"]');
+  assert.equal(await title.textContent(), "Store sessions in Redis");
+  await close(page);
+
+  for (const address of ["/", "/changelog"]) {
+    const staticPage = await open(browser, { javaScriptEnabled: false }, address);
+    if (address === "/") {
+      await staticPage.locator("#demo summary").first().click();
+      assert.match(await staticPage.locator("#demo pre").first().textContent(), /Store sessions in Redis/);
+      assert.equal(await staticPage.isVisible("#install pre"), true);
+    } else {
+      assert.equal(await staticPage.locator("article time").count(), versions.length);
+      assert.equal(await staticPage.isVisible("article h2"), true);
+    }
+    await close(staticPage);
+  }
+}
+
+async function pagesAndThemes(browser) {
+  const axe = fs.readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
+  for (const colorScheme of ["light", "dark"]) {
+    for (const address of ["/", "/changelog"]) {
+      const page = await open(browser, { colorScheme }, address);
+      const name = address === "/" ? "home" : "changelog";
+      if (address === "/") {
+        await page.locator(".terrain img").evaluate((image) => image.decode());
+      }
+      for (const width of [320, 360, 390, 640, 768, 960, 1024, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, name + " " + width);
+        assert.deepEqual(await page.locator("pre").evaluateAll((blocks) =>
+          blocks.filter((pre) => pre.scrollWidth > pre.clientWidth).map((pre) => pre.textContent)), []);
+        if (shots && [390, 768, 1280, 1920].includes(width))
+          await shot(page, `${name}-${width}-${colorScheme}`, { fullPage: true });
+      }
+      await page.evaluate(axe);
+      if (address === "/") {
+        await page.click("#filters-toggle");
+        await expandInstall(page);
+      }
+      for (const width of [390, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        const { violations } = await page.evaluate(() => window.axe.run());
+        assert.deepEqual(violations.flatMap((v) =>
+          v.nodes.map((n) => `${name} ${width} ${v.id}: ${n.target} ${n.failureSummary}`)), []);
+      }
+      await close(page);
+    }
+  }
 }
 
 async function accessibility(browser) {
@@ -275,6 +381,8 @@ async function privacyCounters(browser) {
     // Initial visible load counts only view.
     assert.deepEqual(await paths(), expected(["view"]));
 
+    await page.click("#filters-toggle");
+    await expandInstall(page);
     // Trigger every action twice to verify once-per-load deduplication and offline resilience.
     for (let n = 0; n < 2; n++) {
       await page.click('[data-status-filter="accepted"]');
@@ -307,6 +415,10 @@ async function privacyCounters(browser) {
         keepalive: true,
       });
     }
+    await page.click('.mast nav a[href="/changelog"]');
+    assert.deepEqual(await paths(), expected(["view"]));
+    for (const link of await page.locator('a[data-count="github"]').all()) await link.click();
+    assert.deepEqual(await paths(), expected(["view", "github"]));
     await close(page);
   }
 }
@@ -318,6 +430,8 @@ async function privacyCounters(browser) {
     await desktop(browser);
     await mobile(browser, "phone", { viewport: { width: 390, height: 740 }, isMobile: true });
     await layoutAndLinks(browser);
+    await reading(browser);
+    await pagesAndThemes(browser);
     await accessibility(browser);
     if (live) {
       const page = await open(browser);
@@ -341,7 +455,7 @@ async function privacyCounters(browser) {
     console.log("Skipped WebKit: it is not installed.");
   }
 
-  console.log("Desktop, phone, layout, video and accessibility passed", live ? origin : "locally");
+  console.log("Desktop, phone, layout, video, changelog, no-JS and accessibility passed", live ? origin : "locally");
   console.log(live ? "Live 404 passed. No counts sent." : "Privacy counter checks passed.");
 })().catch((e) => {
   console.error(e);
