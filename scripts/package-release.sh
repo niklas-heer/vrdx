@@ -65,6 +65,7 @@ VRDX_TEST_BINARY="$smoke_dir/$archive_name/vrdx" cargo test \
   --test authoring --test cli \
   --test ai \
   --test dashboard \
+  --test init \
   --test simulation -- --test-threads=1
 
 printf 'Packaged and verified %s\n' "$dist_dir/$archive_name.tar.gz"

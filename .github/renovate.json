@@ -1,4 +1,46 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>niklas-heer/renovate-config"]
+  "extends": ["github>niklas-heer/renovate-config"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "mise image pinned by version and digest in the Dagger module",
+      "managerFilePatterns": ["/^\\.dagger/main\\.dang$/"],
+      "matchStrings": ["\"(?<depName>ghcr\\.io/jdx/mise):(?<currentValue>[\\d.]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "mise version used by the native macOS jobs",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.yml$/"],
+      "matchStrings": ["jdx/mise-action@[^\\n]+\\n\\s+with:\\n\\s+version: \"(?<currentValue>[\\d.]+)\""],
+      "depNameTemplate": "jdx/mise",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "zig pinned in the Linux release build",
+      "managerFilePatterns": ["/^scripts/build-linux\\.sh$/"],
+      "matchStrings": ["zig@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "ziglang/zig",
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "cargo-zigbuild pinned in the Linux release build",
+      "managerFilePatterns": ["/^scripts/build-linux\\.sh$/"],
+      "matchStrings": ["cargo-zigbuild@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "rust-cross/cargo-zigbuild",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Update every mise pin together",
+      "matchDepNames": ["ghcr.io/jdx/mise", "jdx/mise"],
+      "groupName": "mise"
+    }
+  ]
 }
