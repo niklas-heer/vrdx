@@ -615,150 +615,162 @@ fn mixed_project_history_remains_useful_through_mistakes_repairs_and_renames() {
     }
 }
 
+// One test per seed, so they run in parallel and a failure names its seed.
 #[test]
-fn seeded_edit_sequences_preserve_the_reference_collection() {
-    const SEEDS: [u64; 3] = [0x5EED_0001, 0x5EED_2026, 0x5EED_CAFE];
+fn seed_0001_edit_sequence_preserves_the_reference_collection() {
+    replay_edits(0x5EED_0001);
+}
+
+#[test]
+fn seed_2026_edit_sequence_preserves_the_reference_collection() {
+    replay_edits(0x5EED_2026);
+}
+
+#[test]
+fn seed_cafe_edit_sequence_preserves_the_reference_collection() {
+    replay_edits(0x5EED_CAFE);
+}
+
+fn replay_edits(seed: u64) {
     const RECORDS: usize = 64;
     const ACTIONS: usize = 48;
 
-    for seed in SEEDS {
-        let root = TempDir::new().unwrap();
-        let mut records = populate_background(root.path(), RECORDS);
-        let mut rng = ReplayRng(seed);
-        let mut injected_faults = 0_usize;
+    let root = TempDir::new().unwrap();
+    let mut records = populate_background(root.path(), RECORDS);
+    let mut rng = ReplayRng(seed);
+    let mut injected_faults = 0_usize;
 
-        for step in 0..ACTIONS {
-            let index = rng.index(records.len());
-            let action = if step % 13 == 0 { 4 } else { rng.next() % 5 };
-            let replay = format!("{SCENARIO}/seed-{seed:016x}/step-{step:03}/action-{action}");
-            match action {
-                0 => {
-                    let next_file = format!("replay-{seed:016x}-{step:03}-{index:03}.md");
-                    fs::rename(
-                        root.path().join(&records[index].file),
-                        root.path().join(&next_file),
-                    )
-                    .unwrap();
-                    records[index].file = next_file;
-                }
-                1 => {
-                    let status = match rng.next() % 4 {
-                        0 => Status::Accepted,
-                        1 => Status::Proposed,
-                        2 => Status::Rejected,
-                        _ => Status::Deprecated,
-                    };
-                    edit(root.path(), &records[index].file, |metadata| {
-                        metadata.status = status;
-                    });
-                    records[index].status = status;
-                }
-                2 => {
-                    let has_tag = records[index]
-                        .tags
-                        .iter()
-                        .any(|tag| tag == "seeded-activity");
-                    edit(root.path(), &records[index].file, |metadata| {
-                        if has_tag {
-                            metadata.tags.retain(|tag| tag != "seeded-activity");
-                        } else {
-                            metadata.tags.push("seeded-activity".into());
-                        }
-                    });
+    for step in 0..ACTIONS {
+        let index = rng.index(records.len());
+        let action = if step % 13 == 0 { 4 } else { rng.next() % 5 };
+        let replay = format!("{SCENARIO}/seed-{seed:016x}/step-{step:03}/action-{action}");
+        match action {
+            0 => {
+                let next_file = format!("replay-{seed:016x}-{step:03}-{index:03}.md");
+                fs::rename(
+                    root.path().join(&records[index].file),
+                    root.path().join(&next_file),
+                )
+                .unwrap();
+                records[index].file = next_file;
+            }
+            1 => {
+                let status = match rng.next() % 4 {
+                    0 => Status::Accepted,
+                    1 => Status::Proposed,
+                    2 => Status::Rejected,
+                    _ => Status::Deprecated,
+                };
+                edit(root.path(), &records[index].file, |metadata| {
+                    metadata.status = status;
+                });
+                records[index].status = status;
+            }
+            2 => {
+                let has_tag = records[index]
+                    .tags
+                    .iter()
+                    .any(|tag| tag == "seeded-activity");
+                edit(root.path(), &records[index].file, |metadata| {
                     if has_tag {
-                        records[index].tags.retain(|tag| tag != "seeded-activity");
+                        metadata.tags.retain(|tag| tag != "seeded-activity");
                     } else {
-                        records[index].tags.push("seeded-activity".into());
+                        metadata.tags.push("seeded-activity".into());
                     }
-                }
-                3 => {
-                    let target_index = index.saturating_add(1) % records.len();
-                    let target = records[target_index].id.clone();
-                    edit(root.path(), &records[index].file, |metadata| {
-                        if metadata.related_to.contains(&target) {
-                            metadata.related_to.retain(|id| id != &target);
-                        } else {
-                            metadata.related_to.push(target);
-                        }
-                    });
-                }
-                _ => {
-                    injected_faults = injected_faults.saturating_add(1);
-                    edit(root.path(), &records[index].file, |metadata| {
-                        metadata.depends_on.push(MISSING_ID.into());
-                    });
-                    let (code, invalid) = invoke(root.path(), &["validate"]);
-                    assert_eq!(code, 1, "{replay}: {invalid}");
-                    assert!(
-                        finding_codes(&invalid).contains(&"missing_reference"),
-                        "{replay}: {invalid}"
-                    );
-                    edit(root.path(), &records[index].file, |metadata| {
-                        metadata.depends_on.retain(|id| id != MISSING_ID);
-                    });
+                });
+                if has_tag {
+                    records[index].tags.retain(|tag| tag != "seeded-activity");
+                } else {
+                    records[index].tags.push("seeded-activity".into());
                 }
             }
-
-            assert_eq!(
-                success(root.path(), &["validate"])["records"],
-                RECORDS,
-                "{replay}: post-action validation"
-            );
-            if step % 8 == 0 {
-                let expected_accepted: BTreeSet<_> = records
-                    .iter()
-                    .filter(|record| record.status == Status::Accepted)
-                    .map(|record| record.id.clone())
-                    .collect();
-                let actual_accepted: BTreeSet<_> =
-                    success(root.path(), &["list", "--status", "accepted"])["decisions"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|record| record["id"].as_str().unwrap().to_owned())
-                        .collect();
-                assert_eq!(actual_accepted, expected_accepted, "{replay}: status model");
-
-                let expected_tagged: BTreeSet<_> = records
-                    .iter()
-                    .filter(|record| record.tags.iter().any(|tag| tag == "seeded-activity"))
-                    .map(|record| record.id.clone())
-                    .collect();
-                let actual_tagged: BTreeSet<_> =
-                    success(root.path(), &["list", "--tag", "SEEDED-ACTIVITY"])["decisions"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|record| record["id"].as_str().unwrap().to_owned())
-                        .collect();
-                assert_eq!(actual_tagged, expected_tagged, "{replay}: tag model");
+            3 => {
+                let target_index = index.saturating_add(1) % records.len();
+                let target = records[target_index].id.clone();
+                edit(root.path(), &records[index].file, |metadata| {
+                    if metadata.related_to.contains(&target) {
+                        metadata.related_to.retain(|id| id != &target);
+                    } else {
+                        metadata.related_to.push(target);
+                    }
+                });
+            }
+            _ => {
+                injected_faults = injected_faults.saturating_add(1);
+                edit(root.path(), &records[index].file, |metadata| {
+                    metadata.depends_on.push(MISSING_ID.into());
+                });
+                let (code, invalid) = invoke(root.path(), &["validate"]);
+                assert_eq!(code, 1, "{replay}: {invalid}");
+                assert!(
+                    finding_codes(&invalid).contains(&"missing_reference"),
+                    "{replay}: {invalid}"
+                );
+                edit(root.path(), &records[index].file, |metadata| {
+                    metadata.depends_on.retain(|id| id != MISSING_ID);
+                });
             }
         }
 
-        assert!(
-            injected_faults >= 4,
-            "{SCENARIO}/seed-{seed:016x}: fault budget"
+        assert_eq!(
+            success(root.path(), &["validate"])["records"],
+            RECORDS,
+            "{replay}: post-action validation"
         );
-        let rebuilt = success(root.path(), &["rebuild"]);
-        for record in records {
-            let actual = &rebuilt["graph"]["decisions"][&record.id];
-            assert_eq!(
-                actual["file"], record.file,
-                "{SCENARIO}/seed-{seed:016x}: rename model for {}",
-                record.id
-            );
-            assert_eq!(
-                actual["status"],
-                record.status.label(),
-                "{SCENARIO}/seed-{seed:016x}: status model for {}",
-                record.id
-            );
-            assert_eq!(
-                actual["tags"],
-                serde_json::json!(record.tags),
-                "{SCENARIO}/seed-{seed:016x}: tag model for {}",
-                record.id
-            );
+        if step % 8 == 0 {
+            let expected_accepted: BTreeSet<_> = records
+                .iter()
+                .filter(|record| record.status == Status::Accepted)
+                .map(|record| record.id.clone())
+                .collect();
+            let actual_accepted: BTreeSet<_> =
+                success(root.path(), &["list", "--status", "accepted"])["decisions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|record| record["id"].as_str().unwrap().to_owned())
+                    .collect();
+            assert_eq!(actual_accepted, expected_accepted, "{replay}: status model");
+
+            let expected_tagged: BTreeSet<_> = records
+                .iter()
+                .filter(|record| record.tags.iter().any(|tag| tag == "seeded-activity"))
+                .map(|record| record.id.clone())
+                .collect();
+            let actual_tagged: BTreeSet<_> =
+                success(root.path(), &["list", "--tag", "SEEDED-ACTIVITY"])["decisions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|record| record["id"].as_str().unwrap().to_owned())
+                    .collect();
+            assert_eq!(actual_tagged, expected_tagged, "{replay}: tag model");
         }
+    }
+
+    assert!(
+        injected_faults >= 4,
+        "{SCENARIO}/seed-{seed:016x}: fault budget"
+    );
+    let rebuilt = success(root.path(), &["rebuild"]);
+    for record in records {
+        let actual = &rebuilt["graph"]["decisions"][&record.id];
+        assert_eq!(
+            actual["file"], record.file,
+            "{SCENARIO}/seed-{seed:016x}: rename model for {}",
+            record.id
+        );
+        assert_eq!(
+            actual["status"],
+            record.status.label(),
+            "{SCENARIO}/seed-{seed:016x}: status model for {}",
+            record.id
+        );
+        assert_eq!(
+            actual["tags"],
+            serde_json::json!(record.tags),
+            "{SCENARIO}/seed-{seed:016x}: tag model for {}",
+            record.id
+        );
     }
 }

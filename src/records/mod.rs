@@ -32,6 +32,26 @@ impl Error {
             hint: repair_hint(code),
         }
     }
+    /// The same problem, reported as input to correct rather than a stored record.
+    pub(crate) const fn into_input(mut self) -> Self {
+        self.code = "invalid_input";
+        self
+    }
+    /// Explain why the dashboard could not listen on `port`.
+    pub(crate) fn bind(port: u16, error: &(dyn std::error::Error + 'static)) -> Self {
+        let used = error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse);
+        if used {
+            Self::new("port_in_use", format!("Port {port} is already in use"))
+        } else {
+            Self::new("io", error.to_string())
+        }
+    }
+    const fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
     pub(crate) fn exit_code(&self) -> u8 {
         match self.code {
             "usage" | "invalid_input" => 2,
@@ -61,7 +81,7 @@ impl From<std::io::Error> for Error {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, clap::ValueEnum)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Status {
     Proposed,
     Accepted,
@@ -70,6 +90,13 @@ pub enum Status {
     Superseded,
 }
 impl Status {
+    /// Statuses a new record can start with. A superseded record needs an existing replacement.
+    pub(crate) const CREATION: [Self; 4] = [
+        Self::Proposed,
+        Self::Accepted,
+        Self::Rejected,
+        Self::Deprecated,
+    ];
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -79,6 +106,17 @@ impl Status {
             Self::Deprecated => "deprecated",
             Self::Superseded => "superseded",
         }
+    }
+}
+// Reading through a string rejects the map form serde accepts for enums.
+impl TryFrom<String> for Status {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        <Self as clap::ValueEnum>::from_str(&value, false).map_err(|_| {
+            format!(
+                "Unknown status {value}; expected proposed, accepted, rejected, deprecated or superseded"
+            )
+        })
     }
 }
 
@@ -102,18 +140,42 @@ pub struct Metadata {
     pub related_to: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Decision {
-    #[serde(flatten)]
     pub metadata: Metadata,
     pub file: String,
     pub body: String,
 }
+/// Output only: `applies` is derived from the status and never stored in a file.
+impl Serialize for Decision {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Record<'a> {
+            #[serde(flatten)]
+            metadata: &'a Metadata,
+            file: &'a str,
+            applies: bool,
+            body: &'a str,
+        }
+        Record {
+            metadata: &self.metadata,
+            file: &self.file,
+            applies: self.applies(),
+            body: &self.body,
+        }
+        .serialize(serializer)
+    }
+}
 impl Decision {
+    /// Only accepted decisions currently apply.
+    #[must_use]
+    pub fn applies(&self) -> bool {
+        self.metadata.status == Status::Accepted
+    }
     /// Metadata summary shared by list, search, context and relationship output.
     #[must_use]
     pub fn summary(&self) -> serde_json::Value {
-        serde_json::json!({"id":self.metadata.id,"title":self.metadata.title,"date":self.metadata.date,"status":self.metadata.status,"tags":self.metadata.tags,"file":self.file,"applies":self.metadata.status == Status::Accepted})
+        serde_json::json!({"id":self.metadata.id,"title":self.metadata.title,"date":self.metadata.date,"status":self.metadata.status,"tags":self.metadata.tags,"file":self.file,"applies":self.applies()})
     }
 }
 
@@ -190,6 +252,12 @@ fn repair_hint(code: &str) -> &'static str {
         "supersession_cycle" => {
             "Remove or correct a supersession edge so replacements move forward without returning to an earlier record."
         }
+        "unedited_template" => {
+            "Replace the placeholder text with the decision, its reason and its consequences."
+        }
+        "port_in_use" => {
+            "Another program uses this port. Try another one: vrdx dashboard --port 7879."
+        }
         "invalid_file" => {
             "Use a regular Markdown file in this flat collection, not a directory or symlink."
         }
@@ -197,7 +265,7 @@ fn repair_hint(code: &str) -> &'static str {
             "Set VISUAL or EDITOR to an executable with optional arguments (for example code --wait); inspect the retained draft before retrying."
         }
         "concurrent_edit" => {
-            "A file changed during formatting. Review the edits and run fmt again; earlier files may already be formatted."
+            "A file changed while vrdx was writing. Review the edits and run the command again; earlier files may already be written."
         }
         _ => {
             "Check the path, permissions and available disk space, then retry. Run vrdx validate after repairing the collection."
@@ -219,7 +287,48 @@ fn invalid(message: impl Into<String>) -> Error {
 fn valid_id(value: &str) -> bool {
     value
         .parse::<Ulid>()
-        .is_ok_and(|id| id.to_string() == value && !id.is_nil())
+        .is_ok_and(|id| id.array_to_str(&mut [0; ulid::ULID_LEN]) == value && !id.is_nil())
+}
+
+fn validate_date(value: &str) -> Result<(), Error> {
+    let error = |message: String| {
+        invalid(message).with_hint(
+            "Use a real calendar date as YYYY-MM-DD, or leave it out of new for today in UTC.",
+        )
+    };
+    value
+        .parse::<jiff::civil::Date>()
+        .map_err(|reason| error(reason.to_string()))?;
+    let padded = value.len() == 10
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 4 | 7) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        });
+    if padded {
+        Ok(())
+    } else {
+        Err(error("date must use YYYY-MM-DD".into()))
+    }
+}
+
+fn validate_tags(values: &[String]) -> Result<(), Error> {
+    const HINT: &str =
+        "Use each tag once, whatever its case, on one line and without spaces around it.";
+    let mut tags = BTreeSet::new();
+    for tag in values {
+        if tag.trim().is_empty() || tag.trim() != tag || tag.chars().any(char::is_control) {
+            return Err(
+                invalid("tags must be nonempty, trimmed, single-line strings").with_hint(HINT),
+            );
+        }
+        if !tags.insert(tag.to_lowercase()) {
+            return Err(invalid(format!("Duplicate tag: {tag}")).with_hint(HINT));
+        }
+    }
+    Ok(())
 }
 
 fn validate_metadata(metadata: &Metadata) -> Result<(), Error> {
@@ -230,26 +339,11 @@ fn validate_metadata(metadata: &Metadata) -> Result<(), Error> {
         return Err(invalid("id must be a nonzero canonical uppercase ULID"));
     }
     if metadata.title.trim().is_empty() || metadata.title.chars().any(char::is_control) {
-        return Err(invalid("title must be nonempty and on one line"));
+        return Err(invalid("title must be nonempty and on one line")
+            .with_hint("Give the decision a short title on one line."));
     }
-    let date = metadata
-        .date
-        .parse::<jiff::civil::Date>()
-        .map_err(|error| invalid(error.to_string()))?;
-    if metadata.date.len() != 10 || date.to_string() != metadata.date {
-        return Err(invalid("date must use YYYY-MM-DD"));
-    }
-    let mut tags = BTreeSet::new();
-    for tag in &metadata.tags {
-        if tag.trim().is_empty() || tag.trim() != tag || tag.chars().any(char::is_control) {
-            return Err(invalid(
-                "tags must be nonempty, trimmed, single-line strings",
-            ));
-        }
-        if !tags.insert(tag.to_lowercase()) {
-            return Err(invalid(format!("Duplicate tag: {tag}")));
-        }
-    }
+    validate_date(&metadata.date)?;
+    validate_tags(&metadata.tags)?;
     for values in [
         &metadata.supersedes,
         &metadata.superseded_by,
@@ -267,6 +361,32 @@ fn validate_metadata(metadata: &Metadata) -> Result<(), Error> {
                 return Err(invalid(format!("Duplicate relationship target: {value}")));
             }
         }
+    }
+    Ok(())
+}
+
+/// Check a new record; every problem is input the caller can correct.
+fn validate_new(metadata: &Metadata) -> Result<(), Error> {
+    validate_metadata(metadata).map_err(Error::into_input)?;
+    if metadata.status == Status::Superseded {
+        return Err(Error::new(
+            "invalid_input",
+            "A new record cannot start as superseded",
+        )
+        .with_hint(
+            "Create the replacement first. Then set the old record to superseded in its Markdown file and list its ID under supersedes in the new record.",
+        ));
+    }
+    if !metadata.supersedes.is_empty()
+        || !metadata.superseded_by.is_empty()
+        || !metadata.depends_on.is_empty()
+        || !metadata.related_to.is_empty()
+    {
+        return Err(Error::new(
+            "invalid_input",
+            "A new record cannot have relationships yet",
+        )
+        .with_hint("Create the record first, then add relationships in its Markdown file."));
     }
     Ok(())
 }
@@ -306,36 +426,37 @@ impl Graph {
     /// # Errors
     /// Returns an error if the directory cannot be enumerated.
     pub fn load(directory: &Path) -> Result<Self, Error> {
-        let mut paths = fs::read_dir(directory)
+        Self::load_with(directory, |_, _| {})
+    }
+
+    /// Load a collection and hand each accepted record's source to `keep`.
+    fn load_with(directory: &Path, mut keep: impl FnMut(&str, String)) -> Result<Self, Error> {
+        let mut entries = fs::read_dir(directory)
             .map_err(|error| {
                 let mut error = Error::from(error);
                 error.message = format!("{}: {}", directory.display(), error.message);
                 error
             })?
-            .map(|entry| entry.map(|entry| entry.path()))
+            .map(|entry| entry.map(|entry| (entry.file_name(), entry)))
             .collect::<Result<Vec<_>, _>>()?;
-        paths.sort();
+        entries.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut graph = Self::default();
-        for path in paths {
+        for (name, entry) in entries {
             // Dot files are never records. Editors and file systems leave them
             // beside records, such as Emacs `.#record.md` locks and macOS
             // `._record.md` metadata.
-            if path
+            if Path::new(&name)
                 .extension()
                 .is_none_or(|ext| !ext.eq_ignore_ascii_case("md"))
-                || path.file_name().is_some_and(|name| {
-                    name.eq_ignore_ascii_case("README.md")
-                        || name.as_encoded_bytes().starts_with(b".")
-                })
+                || name.eq_ignore_ascii_case("README.md")
+                || name.as_encoded_bytes().starts_with(b".")
             {
                 continue;
             }
-            let file = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("Decision filenames must be UTF-8"))?
-                .to_owned();
-            if !fs::symlink_metadata(&path)?.file_type().is_file() {
+            let file = name
+                .into_string()
+                .map_err(|_| invalid("Decision filenames must be UTF-8"))?;
+            if !entry.file_type()?.is_file() {
                 graph.report(
                     &file,
                     "invalid_file",
@@ -343,11 +464,11 @@ impl Graph {
                 );
                 continue;
             }
-            let result = fs::read_to_string(&path)
+            let result = fs::read_to_string(entry.path())
                 .map_err(Error::from)
-                .and_then(|source| parse(file.clone(), &source));
+                .and_then(|source| Ok((parse(file.clone(), &source)?, source)));
             match result {
-                Ok(decision) => {
+                Ok((decision, source)) => {
                     let id = decision.metadata.id.clone();
                     if let Some(previous) = graph.decisions.get(&id) {
                         graph.report(
@@ -356,6 +477,7 @@ impl Graph {
                             format!("{id} also occurs in {}", previous.file),
                         );
                     } else {
+                        keep(&id, source);
                         graph.decisions.insert(id, decision);
                     }
                 }
@@ -414,7 +536,7 @@ impl Graph {
             let file = source
                 .or(target)
                 .map_or("", |decision| decision.file.as_str());
-            let mut report = |code, message| {
+            let mut report_in = |file: &str, code, message| {
                 findings.push(Finding {
                     file: file.into(),
                     code,
@@ -422,6 +544,7 @@ impl Graph {
                     hint: repair_hint(code),
                 });
             };
+            let mut report = |code, message| report_in(file, code, message);
             if edge.from == edge.to {
                 report("self_reference", format!("{} refers to itself", edge.from));
             }
@@ -452,16 +575,26 @@ impl Graph {
                 if let Some(target) = target
                     && target.metadata.status != Status::Superseded
                 {
-                    report(
+                    // The replaced record has the wrong status, not its replacement.
+                    report_in(
+                        &target.file,
                         "status_mismatch",
-                        format!("{} has a replacement but is not superseded", edge.to),
+                        format!(
+                            "{} is {} but {} replaces it",
+                            edge.to,
+                            target.metadata.status.label(),
+                            source.map_or_else(
+                                || edge.from.clone(),
+                                |source| format!("{} ({})", edge.from, source.file)
+                            )
+                        ),
                     );
                 }
             }
         }
         let successors = self.successors();
         for (id, decision) in &self.decisions {
-            let replacements = successors.get(id).map_or(0, BTreeSet::len);
+            let replacements = successors.get(id.as_str()).map_or(0, BTreeSet::len);
             if replacements > 1 {
                 findings.push(Finding {
                     file: decision.file.clone(),
@@ -483,62 +616,118 @@ impl Graph {
         self.validate_cycles();
     }
 
-    fn validate_cycles(&mut self) {
-        // Kahn's algorithm avoids recursion even for large, hand-edited graphs.
-        let mut incoming: BTreeMap<_, usize> =
-            self.decisions.keys().map(|id| (id.clone(), 0)).collect();
-        let mut outgoing: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for edge in &self.edges {
-            if edge.relation == Relation::Supersedes
-                && self.decisions.contains_key(&edge.from)
-                && self.decisions.contains_key(&edge.to)
-            {
-                if let Some(count) = incoming.get_mut(&edge.to) {
-                    *count = count.saturating_add(1);
-                }
-                outgoing
-                    .entry(edge.from.clone())
-                    .or_default()
-                    .push(edge.to.clone());
-            }
-        }
-        let mut ready: BTreeSet<String> = incoming
+    /// Each replacement edge from the newer record to the one it replaces.
+    fn replacements(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.edges
             .iter()
-            .filter(|(_, count)| **count == 0)
-            .map(|(id, _)| id.clone())
-            .collect();
-        while let Some(id) = ready.pop_first() {
-            for target in outgoing.get(&id).into_iter().flatten() {
-                if let Some(count) = incoming.get_mut(target) {
-                    *count = count.saturating_sub(1);
-                    if *count == 0 {
-                        ready.insert(target.clone());
-                    }
-                }
+            .filter(|edge| edge.relation == Relation::Supersedes)
+            .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+    }
+
+    fn validate_cycles(&mut self) {
+        let mut older = Links::new();
+        let mut newer = Links::new();
+        for (from, to) in self.replacements() {
+            if self.decisions.contains_key(from) && self.decisions.contains_key(to) {
+                older.entry(from).or_default().insert(to);
+                newer.entry(to).or_default().insert(from);
             }
-            incoming.remove(&id);
         }
-        if !incoming.is_empty() {
-            self.findings.push(Finding {
-                file: String::new(),
+        // Kosaraju's algorithm: walking back from the record that finished last
+        // reaches exactly the records that can also reach each other.
+        let mut seen = BTreeSet::new();
+        let finished: Vec<_> = older
+            .keys()
+            .flat_map(|id| reach(id, &older, &mut seen))
+            .collect();
+        let mut seen = BTreeSet::new();
+        let mut findings = Vec::new();
+        for id in finished.into_iter().rev() {
+            let members: BTreeSet<_> = reach(id, &newer, &mut seen).into_iter().collect();
+            let replaces_itself = older.get(id).is_some_and(|targets| targets.contains(id));
+            if members.is_empty() || (members.len() == 1 && !replaces_itself) {
+                continue;
+            }
+            let mut message = format!(
+                "These records replace each other in a loop: {}",
+                self.name(&members)
+            );
+            let downstream: BTreeSet<_> = reach(id, &older, &mut BTreeSet::new())
+                .into_iter()
+                .filter(|id| !members.contains(id))
+                .collect();
+            if !downstream.is_empty() {
+                message.push_str(". Replaced by them, but not part of the loop: ");
+                message.push_str(&self.name(&downstream));
+            }
+            findings.push(Finding {
+                file: members
+                    .first()
+                    .and_then(|id| self.decisions.get(*id))
+                    .map_or_else(String::new, |decision| decision.file.clone()),
                 code: "supersession_cycle",
-                message: format!(
-                    "Cycle blocks these decisions (including downstream records): {}",
-                    incoming.keys().cloned().collect::<Vec<_>>().join(", ")
-                ),
+                message,
                 hint: repair_hint("supersession_cycle"),
             });
         }
+        self.findings.extend(findings);
     }
 
-    pub(crate) fn successors(&self) -> BTreeMap<String, BTreeSet<String>> {
-        let mut result: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for edge in &self.edges {
-            if edge.relation == Relation::Supersedes {
-                result
-                    .entry(edge.to.clone())
-                    .or_default()
-                    .insert(edge.from.clone());
+    /// List records as `file (ID)` for a message.
+    fn name(&self, ids: &BTreeSet<&str>) -> String {
+        ids.iter()
+            .filter_map(|id| self.decisions.get(*id))
+            .map(|decision| format!("{} ({})", decision.file, decision.metadata.id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The direct replacements of every replaced record.
+    pub(crate) fn successors(&self) -> Links<'_> {
+        let mut result = Links::new();
+        for (from, to) in self.replacements() {
+            result.entry(to).or_default().insert(from);
+        }
+        result
+    }
+
+    /// Every record that `id` replaced, directly or indirectly, oldest first.
+    ///
+    /// Replacement order decides what is older; date and ID order the rest.
+    pub(crate) fn predecessors(&self, id: &str) -> Vec<&Decision> {
+        let mut older = Links::new();
+        for (from, to) in self.replacements() {
+            older.entry(from).or_default().insert(to);
+        }
+        let successors = self.successors();
+        let mut waiting: BTreeMap<_, _> = reach(id, &older, &mut BTreeSet::new())
+            .into_iter()
+            .filter(|replaced| *replaced != id)
+            .map(|replaced| (replaced, older.get(replaced).map_or(0, BTreeSet::len)))
+            .collect();
+        let dated = |id: &str| {
+            self.decisions
+                .get(id)
+                .map(|decision| (&decision.metadata.date, &decision.metadata.id, decision))
+        };
+        let mut ready: BTreeMap<_, _> = waiting
+            .iter()
+            .filter(|(_, count)| **count == 0)
+            .filter_map(|(id, _)| dated(id))
+            .map(|(date, id, decision)| ((date, id), decision))
+            .collect();
+        let mut result = Vec::new();
+        while let Some(((_, id), decision)) = ready.pop_first() {
+            result.push(decision);
+            for next in successors.get(id.as_str()).into_iter().flatten() {
+                if let Some(count) = waiting.get_mut(next) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0
+                        && let Some((date, id, decision)) = dated(next)
+                    {
+                        ready.insert((date, id), decision);
+                    }
+                }
             }
         }
         result
@@ -565,8 +754,9 @@ impl Graph {
         }
         let mut matches = self
             .decisions
-            .values()
-            .filter(|decision| decision.metadata.id.starts_with(&query));
+            .range(query.clone()..)
+            .map(|(_, decision)| decision)
+            .take_while(|decision| decision.metadata.id.starts_with(&query));
         let decision = matches
             .next()
             .ok_or_else(|| Error::new("not_found", format!("No decision matches {query}")))?;
@@ -578,24 +768,44 @@ impl Graph {
         }
         Ok(decision)
     }
+}
 
-    pub(crate) fn chain(&self, id: &str) -> Vec<String> {
-        let successors = self.successors();
-        let mut result = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut current = Some(id.to_owned());
-        while let Some(id) = current {
-            if !seen.insert(id.clone()) {
-                break;
-            }
-            current = successors
-                .get(&id)
-                .and_then(|values| values.first())
-                .cloned();
-            result.push(id);
-        }
-        result
+/// Record IDs with the IDs they lead to.
+pub(crate) type Links<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
+
+/// Records reachable from `start` that are not in `seen`, the furthest first.
+///
+/// An explicit stack avoids recursion even for large, hand-edited graphs.
+fn reach<'a>(start: &'a str, links: &Links<'a>, seen: &mut BTreeSet<&'a str>) -> Vec<&'a str> {
+    let targets = |id: &str| links.get(id).into_iter().flatten();
+    let mut finished = Vec::new();
+    let mut open = Vec::new();
+    if seen.insert(start) {
+        open.push((start, targets(start)));
     }
+    while let Some((id, rest)) = open.last_mut() {
+        if let Some(target) = rest.next() {
+            if seen.insert(target) {
+                open.push((target, targets(target)));
+            }
+        } else {
+            finished.push(*id);
+            open.pop();
+        }
+    }
+    finished
+}
+
+/// Follow replacements from `id` to the current record, using `Graph::successors`.
+pub(crate) fn chain<'a>(successors: &Links<'a>, id: &'a str) -> Vec<&'a str> {
+    let mut result = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut current = Some(id);
+    while let Some(id) = current.filter(|id| seen.insert(*id)) {
+        result.push(id);
+        current = successors.get(id).and_then(BTreeSet::first).copied();
+    }
+    result
 }
 
 /// Publish a fully prepared new decision without replacing any existing file.
@@ -603,23 +813,24 @@ impl Graph {
 /// # Errors
 /// Returns metadata, filesystem, or publication errors. Existing files are never edited.
 pub fn create(directory: &Path, metadata: Metadata, body: &str) -> Result<Decision, Error> {
-    validate_metadata(&metadata)?;
+    let source = source(&metadata, body)?;
+    store(directory, metadata, body.into(), &source)
+}
+
+/// Publish `source`, which must describe exactly this metadata and body.
+fn store(
+    directory: &Path,
+    metadata: Metadata,
+    body: String,
+    source: &str,
+) -> Result<Decision, Error> {
+    validate_new(&metadata)?;
     if directory.exists() {
         let graph = Graph::load(directory)?;
         graph.require_valid()?;
         if graph.decisions.contains_key(&metadata.id) {
             return Err(Error::new("conflict", "Identity already exists"));
         }
-    }
-    if metadata.status == Status::Superseded
-        || !metadata.supersedes.is_empty()
-        || !metadata.superseded_by.is_empty()
-        || !metadata.depends_on.is_empty()
-        || !metadata.related_to.is_empty()
-    {
-        return Err(invalid(
-            "Create an independent record, then edit relationships and lifecycle in Markdown",
-        ));
     }
     let slug: String = metadata
         .title
@@ -657,26 +868,46 @@ pub fn create(directory: &Path, metadata: Metadata, body: &str) -> Result<Decisi
         timestamp.strftime("%H%M%S%3f"),
         slug
     );
-    let source = source(&metadata, body)?;
     fs::create_dir_all(directory)?;
+    publish(&directory.join(&file), source)?;
+    Ok(Decision {
+        metadata,
+        file,
+        body,
+    })
+}
+
+/// Write a complete new file without replacing an existing one.
+fn publish(path: &Path, content: &str) -> Result<(), Error> {
     let mut staged = tempfile::Builder::new();
-    // Temporary files default to owner-only access. A record is an ordinary
-    // project file, so request the usual mode and let the umask narrow it.
+    // Temporary files default to owner-only access. These are ordinary
+    // project files, so request the usual mode and let the umask narrow it.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         staged.permissions(fs::Permissions::from_mode(0o666));
     }
-    let mut temp = staged.tempfile_in(directory)?;
-    temp.write_all(source.as_bytes())?;
+    let mut temp = staged.tempfile_in(path.parent().unwrap_or(path))?;
+    temp.write_all(content.as_bytes())?;
     temp.as_file().sync_all()?;
-    temp.persist_noclobber(directory.join(&file))
+    temp.persist_noclobber(path)
         .map_err(|error| Error::new("io", error.to_string()))?;
-    Ok(Decision {
-        metadata,
-        file,
-        body: body.into(),
-    })
+    Ok(())
+}
+
+/// Atomically replace a file that still has its `original` content, keeping its permissions.
+fn replace(name: &str, path: &Path, original: &str, content: &str) -> Result<(), Error> {
+    let permissions = fs::symlink_metadata(path)?.permissions();
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(path))?;
+    temp.write_all(content.as_bytes())?;
+    temp.as_file().set_permissions(permissions)?;
+    temp.as_file().sync_all()?;
+    if !fs::symlink_metadata(path)?.file_type().is_file() || fs::read_to_string(path)? != original {
+        return Err(Error::new("concurrent_edit", name));
+    }
+    temp.persist(path)
+        .map_err(|error| Error::new("io", error.to_string()))?;
+    Ok(())
 }
 
 fn source(metadata: &Metadata, body: &str) -> Result<String, Error> {

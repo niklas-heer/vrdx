@@ -1,29 +1,55 @@
 # Onboarding existing decisions
 
-Use this once when a project adopts vrdx and already has decisions written down:
-ADR folders such as `docs/adr`, `docs/decisions`, `adr/` or `doc/adr`, a decision
-log section in a README, or design notes with explicit choices. `vrdx init`
-reports the directories it recognises; look for the rest.
+Use this once when a project adopts vrdx and already has ADRs, a decision log or
+design notes with explicit choices. `vrdx init` reports the folders it
+recognises; look for the rest. The goal is one record per past decision.
 
-Goal: one vrdx record per past decision, so the collection is a consistent
-baseline. Do not rewrite history.
+1. List the sources and confirm them with the user, together with the final
+   collection folder (`decisions` below; replace it everywhere if it differs).
+   If old files already sit in that folder, `vrdx new` refuses to run there.
+   Ask the user whether to move them out with `git mv` in step 5 or to choose
+   another folder.
+2. Create one record per source in a clean staging folder, oldest first:
 
-1. List the candidate sources and confirm the set with the user before importing.
-2. Create one record per source decision with `vrdx new --from-json - --json`:
-   - `title`: the original title, shortened to 3–7 words if needed.
-   - `decision`, `why`, `consequences`: condensed from the source. Keep wording
-     that matters and link the source path instead of copying everything.
-   - `date`: the original date when the source states it; otherwise omit it and
-     say so in the report.
-   - `status`: map the source status (`accepted`, `superseded`, `deprecated`,
-     `rejected`). A source without a status stays `proposed` unless the user
-     confirms it applies.
-   - `tags`: the source's tags or one topic; reuse tags already in the collection.
-3. Recreate relationships afterwards in the Markdown: supersession chains from
-   the source, `related_to` for topical links. Use full IDs from `vrdx list --json`.
-4. Run `vrdx validate --json`, then `vrdx fmt --check`.
-5. Report the imported count, skipped sources with reasons, and any unknown dates
-   or statuses. Leave the original files in place unless the user asks to remove
-   them, and offer to add a pointer to the collection where they lived.
+   ```sh
+   vrdx --dir decisions-import new --from-json - --json <<'JSON'
+   {"title":"...","decision":"...","why":"...","consequences":["..."],"date":"YYYY-MM-DD","status":"accepted","tags":["..."]}
+   JSON
+   ```
+
+   - Condense the source, keep wording that matters and name its path in `why`.
+   - `date`: the source's date. If it has none, omit the field (vrdx uses today)
+     and report it.
+   - `status`: `accepted`, `rejected` or `deprecated` as in the source, `proposed`
+     if it states none. `new` refuses `superseded`: use `accepted` for now.
+   - Note `id` and `file` in each reply.
+3. When all records exist, edit their `+++` headers in one pass, before you run
+   vrdx again:
+   - replaced record: `status = "superseded"`
+   - its replacement: `supersedes = ["FULL_OLD_ID"]`
+   - topical link: `related_to = ["FULL_ID"]`
+
+   A superseded record needs exactly one replacement, which must not be
+   `proposed` or `rejected`. If the source names none, use `deprecated` and report it.
+4. Check the result and repair every finding before you go on:
+
+   ```sh
+   vrdx --dir decisions-import validate --json
+   vrdx --dir decisions-import fmt
+   ```
+
+5. Only now switch folders. If the user chose to move old files out of the final
+   folder, run that `git mv` first.
+
+   ```sh
+   mkdir -p decisions
+   mv decisions-import/*.md decisions/
+   rmdir decisions-import
+   vrdx init --dir decisions
+   vrdx --dir decisions validate --json
+   ```
+
+6. Keep the original files unless the user asks to remove them. Report the
+   imported count, skipped sources with reasons, and unknown dates or statuses.
 
 Never invent dates, authors, approvals or reasons the source does not state.

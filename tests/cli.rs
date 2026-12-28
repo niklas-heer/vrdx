@@ -600,3 +600,155 @@ fn dot_files_beside_records_are_not_part_of_the_collection() {
         [0, 5, 22, 7, 255]
     );
 }
+
+fn finding(root: &Path, code: &str) -> Value {
+    let (exit, value) = invoke(root, &["validate"]);
+    assert_eq!(exit, 1, "{value}");
+    let mut found = value["data"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["code"] == code);
+    let result = found.next().unwrap().clone();
+    assert!(found.next().is_none(), "{value}");
+    result
+}
+
+#[test]
+fn status_mismatch_names_the_record_to_change() {
+    let root = TempDir::new().unwrap();
+    fixture(root.path(), "old.md", &metadata(A, Status::Accepted), "");
+    let mut new = metadata(B, Status::Accepted);
+    new.supersedes = vec![A.into()];
+    fixture(root.path(), "new.md", &new, "");
+    let result = finding(root.path(), "status_mismatch");
+    assert_eq!(result["file"], "old.md");
+    assert!(
+        result["message"].as_str().unwrap().contains("new.md"),
+        "{result}"
+    );
+}
+
+#[test]
+fn cycle_findings_separate_members_from_downstream_records() {
+    let root = TempDir::new().unwrap();
+    // C replaces B, B replaces C, and B also replaced A long ago.
+    let mut b = metadata(B, Status::Superseded);
+    b.supersedes = vec![A.into(), C.into()];
+    let mut c = metadata(C, Status::Superseded);
+    c.supersedes = vec![B.into()];
+    fixture(root.path(), "a.md", &metadata(A, Status::Superseded), "");
+    fixture(root.path(), "b.md", &b, "");
+    fixture(root.path(), "c.md", &c, "");
+    let result = finding(root.path(), "supersession_cycle");
+    assert_eq!(result["file"], "b.md");
+    let message = result["message"].as_str().unwrap();
+    let (members, downstream) = message.split_once(". ").unwrap();
+    assert!(members.contains("b.md") && members.contains("c.md"));
+    assert!(!members.contains("a.md"), "{message}");
+    assert!(downstream.contains("a.md"), "{message}");
+    assert!(!downstream.contains("b.md") && !downstream.contains("c.md"));
+
+    // A record between two cycles belongs to neither of them.
+    let mut a = metadata(A, Status::Superseded);
+    a.supersedes = vec![D.into()];
+    let mut d = metadata(D, Status::Superseded);
+    d.supersedes = vec![D.into()];
+    fixture(root.path(), "a.md", &a, "");
+    fixture(root.path(), "d.md", &d, "");
+    let (_, value) = invoke(root.path(), &["validate"]);
+    let cycles: Vec<_> = value["data"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["code"] == "supersession_cycle")
+        .collect();
+    assert_eq!(cycles.len(), 2, "{value}");
+    assert_eq!(cycles[0]["file"], "b.md");
+    assert_eq!(cycles[1]["file"], "d.md");
+    assert!(!cycles[1]["message"].as_str().unwrap().contains("a.md"));
+}
+
+#[test]
+fn full_records_say_whether_they_apply_without_writing_it() {
+    let root = TempDir::new().unwrap();
+    let created = success(root.path(), &["new", "Local cache", "--status", "accepted"]);
+    assert_eq!(created["decision"]["applies"], true);
+    fixture(root.path(), "old.md", &metadata(A, Status::Rejected), "");
+    assert_eq!(
+        success(root.path(), &["show", A])["decision"]["applies"],
+        false
+    );
+    let id = created["decision"]["id"].as_str().unwrap();
+    let graph = success(root.path(), &["rebuild"]);
+    assert_eq!(graph["graph"]["decisions"][id]["applies"], true);
+    assert_eq!(graph["graph"]["decisions"][A]["applies"], false);
+    success(root.path(), &["fmt"]);
+    let file = created["decision"]["file"].as_str().unwrap();
+    assert!(
+        !fs::read_to_string(root.path().join(file))
+            .unwrap()
+            .contains("applies")
+    );
+}
+
+#[test]
+fn chain_shows_everything_the_current_decision_replaced() {
+    let root = TempDir::new().unwrap();
+    // B and A were merged into D, and D was replaced by C. Dates and IDs are
+    // deliberately out of order: replacement order decides what is older.
+    let mut b = metadata(B, Status::Superseded);
+    b.date = "2026-01-01".into();
+    let mut a = metadata(A, Status::Superseded);
+    a.date = "2026-01-02".into();
+    let mut d = metadata(D, Status::Superseded);
+    d.supersedes = vec![A.into(), B.into()];
+    d.date = "2025-01-01".into();
+    let mut c = metadata(C, Status::Accepted);
+    c.supersedes = vec![D.into()];
+    for (name, record) in [("a.md", &a), ("b.md", &b), ("c.md", &c), ("d.md", &d)] {
+        fixture(root.path(), name, record, "");
+    }
+    let ids = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| record["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let current = success(root.path(), &["chain", C]);
+    assert_eq!(ids(&current["chain"]), [C]);
+    assert_eq!(current["terminal"]["id"], C);
+    assert_eq!(ids(&current["predecessors"]), [B, A, D]);
+    let middle = success(root.path(), &["chain", D]);
+    assert_eq!(ids(&middle["chain"]), [D, C]);
+    assert_eq!(ids(&middle["predecessors"]), [B, A]);
+    assert_eq!(
+        success(root.path(), &["chain", A])["predecessors"],
+        json!([])
+    );
+    let human = raw(root.path(), &["--dir", ".", "chain", C]);
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("oldest first"), "{text}");
+    for id in [A, B, D] {
+        assert!(text.contains(id), "{text}");
+    }
+}
+
+#[test]
+fn a_used_dashboard_port_has_its_own_hint() {
+    let root = TempDir::new().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let (code, value) = invoke(root.path(), &["dashboard", "--port", &port]);
+    assert_eq!(code, 1);
+    assert_eq!(value["error"]["code"], "port_in_use", "{value}");
+    assert!(value["error"]["message"].as_str().unwrap().contains(&port));
+    assert!(
+        value["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("vrdx dashboard --port 7879")
+    );
+}

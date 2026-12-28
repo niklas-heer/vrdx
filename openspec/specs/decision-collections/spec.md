@@ -25,16 +25,33 @@ The CLI SHALL provide create, show, list, search, filters, relationships, chain,
 - **WHEN** a caller filters by tags and status, then follows a matching record's replacement chain
 - **THEN** results SHALL preserve stable IDs, metadata, source paths and typed relationships
 
+#### Scenario: History of the current decision
+- **WHEN** a caller follows the chain of a decision that replaced others
+- **THEN** `predecessors` SHALL list every record it replaced, directly or indirectly, oldest first
+- **AND** `chain` and `terminal` SHALL still describe the path to the current replacement
+
+#### Scenario: Shell completions
+- **WHEN** a user runs `completions` with bash, zsh or fish
+- **THEN** the CLI SHALL print a completion script without requiring a collection
+
 ### Requirement: AI context from source evidence
-AI context SHALL identify current applicability, historical status, rationale, trade-offs, tags and replacement relationships. Question relevance SHALL use documented deterministic scoring; excerpts and selection limits SHALL be explicit.
+AI context SHALL identify current applicability, historical status, rationale, trade-offs, tags and replacement relationships. Question relevance SHALL use documented deterministic scoring; excerpts and selection limits SHALL be explicit. Only a full ID or a leading prefix of at least 6 characters SHALL score as an ID match. A term without an exact match in a record SHALL match simple English word forms (plural -s/-es, -ed, -ing, final -e, keeping at least 4 letters) word by word, and SHALL score below any exact match of that term.
 
 #### Scenario: Relevant historical decision
 - **WHEN** a question matches a superseded decision
 - **THEN** context SHALL also identify its replacement chain and current lifecycle states
 - **AND** invalid collections SHALL fail instead of emitting misleading authoritative context
 
+#### Scenario: Word form in a question
+- **WHEN** a question contains "caching" and one record says "cache" while another says "caching"
+- **THEN** context SHALL return both, with the record that says "caching" first
+
+#### Scenario: Short word inside an ID
+- **WHEN** a question term shorter than a 6-character prefix occurs only inside a record's ID
+- **THEN** that record SHALL NOT match
+
 ### Requirement: Local visual decision dashboard
-The CLI SHALL offer a read-only loopback web dashboard generated from the current Markdown collection, with search, lifecycle/tag filtering, relationship graph navigation and full record details. Browser content SHALL treat record data as untrusted text and expose collection findings clearly.
+The CLI SHALL offer a read-only loopback web dashboard generated from the current Markdown collection, with search, lifecycle/tag filtering, relationship graph navigation and full record details. Browser content SHALL treat record data as untrusted text and expose collection findings clearly. The dashboard SHALL name the project the collection belongs to in its heading and page title, so that two dashboards can be told apart.
 
 #### Scenario: Refresh after a Markdown change
 - **WHEN** a user edits a decision in the selected directory and refreshes the dashboard
@@ -43,6 +60,19 @@ The CLI SHALL offer a read-only loopback web dashboard generated from the curren
 #### Scenario: Invalid collection
 - **WHEN** a collection contains an invalid record or relationship
 - **THEN** the dashboard SHALL display diagnostics and mark the graph invalid rather than implying current policy is authoritative
+- **AND** it SHALL state how many files could not be read and are not shown, and give each finding's explanation with its line breaks and its repair hint
+
+#### Scenario: Reading during a change
+- **WHEN** another file changes while a record is open
+- **THEN** the dashboard SHALL keep the reader's scroll position and keyboard focus
+
+#### Scenario: Stopped server
+- **WHEN** the dashboard command has stopped
+- **THEN** the page SHALL say that the dashboard is not responding and that it shows the last version it read
+
+#### Scenario: Empty collection
+- **WHEN** a collection has no records
+- **THEN** the page SHALL show a command that creates the first one in this collection
 
 ### Requirement: Self-describing AI workflow
 The CLI SHALL provide human and versioned JSON guidance without requiring a collection, including commands, metadata, examples, lifecycle semantics and decision writing style.
@@ -59,15 +89,29 @@ The CLI SHALL suggest potentially related decisions deterministically with obser
 - **THEN** suggest SHALL expose the overlap and score as an advisory candidate rather than a confirmed relationship
 
 ### Requirement: Graph-first exploration
-The dashboard SHALL open in graph view and retain a records view. Pointer hover and keyboard focus SHALL distinguish the highlighted decision, its direct neighbors and connecting edges. Selecting a decision SHALL show its immediate neighborhood with named relationship directions and access to full reasoning. Context outside current filters SHALL be labeled, and clearing selection SHALL restore the filtered overview. Isolated decisions SHALL have an explicit empty connection state.
+The dashboard SHALL open in graph view and retain a records view. Pointer hover and keyboard focus SHALL distinguish the highlighted decision, its direct neighbors and connecting edges. Selecting a decision SHALL show its immediate neighborhood with named relationship directions and access to full reasoning. Context outside current filters SHALL be labeled, and clearing selection SHALL restore the filtered overview at its earlier scroll position and focus the decision the user came from. Isolated decisions SHALL have an explicit empty connection state.
+
+The map SHALL lay out each connected group separately, with replacements above what they replaced, and list unconnected decisions below. Connecting lines SHALL NOT run behind unrelated decisions. Narrow screens SHALL use a single column. The selected decision SHALL be visible at the top of its neighborhood. Large collections SHALL show a bounded number of decisions with a control to show more; a selected decision and its neighbors SHALL always be reachable. Filtering and resizing SHALL keep keyboard focus.
 
 #### Scenario: Explore a filtered decision
 - **WHEN** a user selects a decision whose direct neighbor does not match the current filters
 - **THEN** the neighborhood SHALL include that neighbor as context and label it as outside the filters
 - **AND** the user SHALL be able to navigate the relationship, read full reasoning and return to the filtered overview
 
+### Requirement: Dashboard addresses
+Every map selection, opened record and view change SHALL be one browser history step with its own address. Back and Forward SHALL undo and repeat these steps in order. Closing a record SHALL return to the view below it and SHALL NOT open another record. An address that names a missing record SHALL produce a visible message.
+
+#### Scenario: Close a record and go back
+- **WHEN** a user opens a record, follows a link to a second one, closes it and presses Back
+- **THEN** closing SHALL show the view below the records
+- **AND** Back SHALL reopen the second record
+
+#### Scenario: Missing record
+- **WHEN** a user opens an address with an ID that is not in the collection
+- **THEN** the page SHALL say that the collection has no record with this ID and that its file may be missing or unreadable
+
 ### Requirement: Dashboard appearance
-The dashboard SHALL support light, dark and system appearance, use system preference initially, and remember explicit choices when browser storage is available. Controls, records, graph connections, validation findings and full record details SHALL remain readable and keyboard accessible in both themes.
+The dashboard SHALL support light, dark and system appearance, use system preference initially, and remember explicit choices when browser storage is available. Controls, records, graph connections, validation findings and full record details SHALL remain readable and keyboard accessible in both themes, with text contrast of at least WCAG AA. The first paint SHALL already use the chosen theme. Printing SHALL produce the complete open record without navigation or controls.
 
 #### Scenario: Remember dark appearance
 - **WHEN** a user chooses dark appearance and reloads the page with browser storage available
@@ -75,7 +119,7 @@ The dashboard SHALL support light, dark and system appearance, use system prefer
 - **AND** choosing system appearance SHALL follow subsequent operating-system appearance changes
 
 ### Requirement: Read reasoning alongside connections
-Selecting a graph decision SHALL immediately display its full Markdown body, title, lifecycle, date and source path in a reading pane without opening a modal. The graph SHALL remain available for navigation. Selecting another decision SHALL update the reader and its neighborhood together. The reader SHALL reuse safe Markdown rendering, expose invalid-collection warnings and adapt to narrow screens without hiding content behind an additional action.
+Selecting a graph decision SHALL immediately display its full Markdown body, title, lifecycle, date and source path in a reading pane without opening a modal. The graph SHALL remain available for navigation. Selecting another decision SHALL update the reader and its neighborhood together. The reader SHALL render CommonMark with tables, strikethrough and task lists. Raw HTML SHALL appear as text. Only http, https and mailto addresses SHALL become external links; a link to the file name of another record in the collection SHALL open that record, and other targets SHALL appear as text. Images SHALL appear as labelled links. The reader SHALL expose invalid-collection warnings and adapt to narrow screens without hiding content behind an additional action.
 
 #### Scenario: Follow a connection while reading
 - **WHEN** a user selects a graph decision and then one of its neighbors
@@ -83,7 +127,9 @@ Selecting a graph decision SHALL immediately display its full Markdown body, tit
 - **AND** the user SHALL be able to read the content and continue navigating without opening or dismissing a dialog
 
 ### Requirement: Concise human and agent authoring
-The CLI SHALL generate concise proposed records with a short title, one decision, its reasons and consequences. JSON creation SHALL accept a documented strict input object from a file or stdin, generate identity/date defaults, reject invalid input without writing a record and return the created identity and path. An explicit editor option SHALL use VISUAL or EDITOR, stage the draft before publication and retain a recoverable draft on failure. A prompt command SHALL return copyable authoring instructions without a collection, network access or file creation.
+The CLI SHALL generate concise proposed records with a short title, one decision, its reasons and consequences. JSON creation SHALL accept a documented strict input object from a file or stdin, generate identity/date defaults, reject invalid input without writing a record and return the created identity and path. An explicit editor option SHALL use VISUAL or EDITOR, stage the draft before publication and retain a recoverable draft on failure. A prompt command SHALL return copyable authoring instructions, with commands that name a selected non-default collection, without a collection, network access or file creation.
+
+Creation SHALL accept only the statuses proposed, accepted, rejected and deprecated, and SHALL offer only those. Invalid input for a new record SHALL exit 2 with `invalid_input` and a hint naming the correction; problems in the existing collection SHALL exit 1. Editor authoring SHALL preserve TOML comments and format metadata like fmt.
 
 #### Scenario: Agent creates a decision
 - **WHEN** an agent submits valid JSON using the guide's input contract
@@ -93,6 +139,11 @@ The CLI SHALL generate concise proposed records with a short title, one decision
 #### Scenario: Editor fails
 - **WHEN** the editor exits unsuccessfully or saves invalid metadata
 - **THEN** the CLI SHALL retain the staged draft, report its recovery path and leave the collection unchanged
+- **AND** the retained draft SHALL NOT count as a record, even when the temporary directory is the collection
+
+#### Scenario: Superseded creation
+- **WHEN** a caller asks for a new record with status superseded
+- **THEN** creation SHALL fail with `invalid_input`, write nothing and explain how to record a replacement
 
 ### Requirement: Conservative explicit formatting
 The CLI SHALL offer fmt and fmt --check for deterministic metadata ordering and spacing. Formatting SHALL preserve comments, record identity, lifecycle, relationships and Markdown body bytes. Check-only mode SHALL perform no writes and report files needing formatting with a nonzero exit status. A second formatting pass SHALL make no changes. Invalid collections SHALL be rejected before writes; replacement SHALL be atomic per file and preserve permissions. No multi-file transaction is promised.
@@ -102,11 +153,16 @@ The CLI SHALL offer fmt and fmt --check for deterministic metadata ordering and 
 - **THEN** its Markdown body and metadata values SHALL remain unchanged and a subsequent check SHALL pass
 
 ### Requirement: Actionable diagnostics
-Validation SHALL report deterministic findings with the affected file, stable code, explanation and repair hint in both human and JSON output. Errors SHALL give enough context to choose the next action without exposing source bodies as instructions. Validation SHALL not infer decision acceptance, require verbose prose or mutate records.
+Validation SHALL report deterministic findings with the affected file, stable code, explanation and repair hint in both human and JSON output. Errors SHALL give enough context to choose the next action without exposing source bodies as instructions. Validation SHALL not infer decision acceptance, require verbose prose or mutate records. It SHALL return a separate `warnings` array for records that still contain template text, without changing validity or the exit code.
 
 #### Scenario: Broken relationship
 - **WHEN** validation finds an unresolved target or inconsistent replacement lifecycle
 - **THEN** output SHALL identify the affected records and suggest the relevant reference or status correction
+- **AND** a status finding SHALL name the file whose status is wrong and mention the replacing record
+
+#### Scenario: Replacement cycle
+- **WHEN** records replace each other in a cycle that also replaced older records
+- **THEN** the finding SHALL name a file in the cycle, list every member, and list downstream records separately
 
 ### Requirement: Agent skill installation
 The CLI SHALL provide an `init` command that installs a bundled Agent Skills
@@ -115,7 +171,20 @@ links it for Claude Code at `.claude/skills/vrdx`, and maintains one marked bloc
 in `AGENTS.md` that names the collection directory. The command SHALL be
 idempotent, report a per-path status, support a dry run that writes nothing,
 preserve all content outside the managed block, and abort without writing when a
-managed path conflicts with an unrelated file. It SHALL report recognised existing ADR directories and a collection directory whose Markdown is not vrdx records as onboarding hints without modifying them, and the installed skill SHALL describe how to import such sources as a baseline without inventing dates, statuses or reasons.
+managed path conflicts with an unrelated file.
+
+`init` SHALL check every managed path before its first write. It SHALL replace
+only files vrdx wrote: a `SKILL.md` whose front matter has the `vrdx-skill` key
+and an `onboarding.md` that starts with the released title, including locally
+edited copies. It SHALL refuse parent folders that resolve outside the project,
+and links that would not lead to the installed skill. It SHALL replace files
+atomically with their permissions kept, and refuse when a file changed since it
+was read. Conflicts SHALL use the `conflict` code, exit with 3 and explain how
+to clear the path. Without an explicit `--dir`, `init` SHALL keep the collection
+folder an existing block names and say so. It SHALL refuse a collection folder
+that would contain a managed Markdown file.
+
+It SHALL report recognised existing ADR directories and a collection directory whose Markdown is not vrdx records as onboarding hints without modifying them, and the installed skill SHALL describe how to import such sources as a baseline without inventing dates, statuses or reasons.
 
 #### Scenario: Fresh project
 - **WHEN** `init` runs in a directory without agent configuration
@@ -124,12 +193,34 @@ managed path conflicts with an unrelated file. It SHALL report recognised existi
 
 #### Scenario: Existing AGENTS.md
 - **WHEN** `init` runs where `AGENTS.md` already has content or an older managed block
-- **THEN** only the text between the markers SHALL change and every other byte SHALL be preserved
+- **THEN** only the marked block SHALL change and every other byte SHALL be preserved
+- **AND** the block SHALL use the line endings most of the file uses
+
+#### Scenario: Markers in code or prose
+- **WHEN** marker text appears inside a line of prose or in a fenced code block
+- **THEN** `init` SHALL NOT treat it as the managed block
+- **AND** unmatched, repeated or indented marker lines SHALL be a conflict before any write
+
+#### Scenario: Failed write
+- **WHEN** replacing an existing file fails, for example because the disk is full
+- **THEN** the existing file SHALL keep its complete previous content
+
+#### Scenario: Unrelated file or folder in the way
+- **WHEN** a skill path holds a file vrdx did not write, or a parent folder is a symlink leading outside the project
+- **THEN** `init` SHALL report a conflict and change nothing inside or outside the project
+
+#### Scenario: Rerun after choosing a folder
+- **WHEN** `init --dir docs/decisions` was run earlier and `init` runs without `--dir`
+- **THEN** the block SHALL keep naming `docs/decisions` and the output SHALL say that the folder was kept
 
 #### Scenario: Skill triggers at the right time
 - **WHEN** an agent with the installed skill faces a consequential technical choice
 - **THEN** the skill SHALL direct it to consult existing records first and to record the agreed choice with `new --from-json`, defaulting to proposed
 - **AND** the skill SHALL exclude routine edits, bug fixes and progress notes
+
+#### Scenario: Skill steps are executable
+- **WHEN** an agent follows the bundled steps to replace a decision or import a legacy ADR folder with a superseded record
+- **THEN** the collection SHALL be valid at the end and the original ADR files SHALL be unchanged
 
 #### Scenario: Existing ADR folder
 - **WHEN** `init` runs in a project with `docs/adr` or Markdown in the collection directory that is not a vrdx record

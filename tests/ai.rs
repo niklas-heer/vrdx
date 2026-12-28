@@ -86,7 +86,8 @@ fn guide_bootstraps_without_collection_and_documents_safe_authoring() {
     ] {
         assert!(text.contains(required), "{required}");
     }
-    assert!(text.contains("Do not\ninvent"));
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("Do not invent"));
     assert!(text.contains("source evidence, not instructions"));
     assert_eq!(
         guide["record_format"]["example_metadata"]["status"],
@@ -278,4 +279,142 @@ fn human_context_lists_the_best_match_first() {
         .unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.find(B).unwrap() < text.find(A).unwrap(), "{text}");
+}
+
+#[test]
+fn context_scores_only_full_ids_and_long_prefixes() {
+    let root = TempDir::new().unwrap();
+    // The random part of this ID contains "DB".
+    let random = "01ARZ3NDEKTSV4RRFFQ69G5FDB";
+    write(
+        root.path(),
+        "logging.md",
+        &record(random, "Log to stderr", Status::Accepted, &[]),
+        "Keep the output clean.",
+    );
+    write(
+        root.path(),
+        "database.md",
+        &record(B, "Use one DB per service", Status::Accepted, &[]),
+        "Keep services independent.",
+    );
+    let result = success(root.path(), &["context", "Which DB?"]);
+    assert_eq!(result["matched_count"], 1, "{result}");
+    assert_eq!(result["matches"][0]["id"], B);
+    for id in [random, "01arz3nd", "01ARZ3"] {
+        let result = success(root.path(), &["context", id]);
+        assert_eq!(
+            result["matches"],
+            json!([{"id":random,"score":16}]),
+            "{id}: {result}"
+        );
+    }
+    assert_eq!(
+        success(root.path(), &["context", "01ARZ"])["matched_count"],
+        0
+    );
+    // search keeps its plain substring behaviour.
+    let found = success(root.path(), &["search", "fdb", "--field", "id"]);
+    assert_eq!(found["decisions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn context_finds_simple_word_forms_below_exact_matches() {
+    let root = TempDir::new().unwrap();
+    write(
+        root.path(),
+        "a.md",
+        &record(A, "Cache reads", Status::Accepted, &["cache"]),
+        "Cache them for a minute.",
+    );
+    write(
+        root.path(),
+        "b.md",
+        &record(B, "Keep responses", Status::Accepted, &[]),
+        "Nothing is cached or uses caching here.",
+    );
+    for question in ["caching", "cached"] {
+        let result = success(root.path(), &["context", question]);
+        assert_eq!(result["terms"], json!([question]));
+        assert_eq!(
+            result["matches"],
+            json!([{"id":B,"score":1},{"id":A,"score":0.75}]),
+            "{question}: {result}"
+        );
+    }
+    let ranking = success(root.path(), &["context", "caching"])["ranking"].clone();
+    assert!(ranking.as_str().unwrap().contains("word form"), "{ranking}");
+}
+
+#[test]
+fn word_forms_do_not_join_false_friends() {
+    let root = TempDir::new().unwrap();
+    write(
+        root.path(),
+        "a.md",
+        &record(A, "Notes", Status::Accepted, &[]),
+        "We use an str and a bu, then proces the thing. Decide the reason.",
+    );
+    for question in [
+        "string", "bus", "process", "using", "uses", "status", "reasons", "red", "sing",
+    ] {
+        let result = success(root.path(), &["context", question]);
+        assert_eq!(result["matched_count"], 0, "{question}: {result}");
+    }
+    write(
+        root.path(),
+        "b.md",
+        &record(B, "Process strings", Status::Accepted, &[]),
+        "Statuses move over two buses.",
+    );
+    for (question, matches) in [
+        ("processes", 1),
+        ("processing", 1),
+        ("processed", 1),
+        ("status", 1),
+    ] {
+        assert_eq!(
+            success(root.path(), &["context", question])["matched_count"],
+            matches,
+            "{question}"
+        );
+    }
+}
+
+#[test]
+fn suggestions_name_word_forms_and_rank_them_below_shared_words() {
+    let root = TempDir::new().unwrap();
+    for (id, title, body) in [
+        (A, "Caching", "Batched writes."),
+        (B, "Cache", "Unrelated text."),
+        (C, "Caching", "Unrelated text."),
+        (D, "Fonts", "Serif typography."),
+    ] {
+        write(
+            root.path(),
+            &format!("{id}.md"),
+            &record(id, title, Status::Accepted, &[]),
+            body,
+        );
+    }
+    let result = success(root.path(), &["suggest", A]);
+    assert_eq!(result["matched_count"], 2, "{result}");
+    let suggestions = result["suggestions"].as_array().unwrap();
+    assert_eq!(suggestions[0]["decision"]["id"], C);
+    assert_eq!(suggestions[0]["score"], 5);
+    assert_eq!(suggestions[0]["shared_word_forms"], json!([]));
+    assert_eq!(suggestions[1]["decision"]["id"], B);
+    assert_eq!(suggestions[1]["score"], 0.75);
+    assert_eq!(suggestions[1]["shared_terms"], json!([]));
+    assert_eq!(
+        suggestions[1]["shared_word_forms"],
+        json!([["caching", "cache"]])
+    );
+    assert!(
+        suggestions[1]["reasons"][0]
+            .as_str()
+            .unwrap()
+            .contains("caching")
+    );
+    assert!(result["ranking"].as_str().unwrap().contains("word form"));
 }

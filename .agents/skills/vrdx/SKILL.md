@@ -19,17 +19,19 @@ writing records by hand.
 
 ## Before deciding
 
-When a task involves a choice with lasting consequences, check what is already
-decided:
+Before a choice with lasting consequences, check what is already decided:
 
 ```sh
 vrdx context "<the question>" --json
-vrdx show <id> --json
 ```
+
+`context` matches words, not meaning. If `matched_count` is 0, retry with other
+word forms and synonyms, then scan `vrdx list --json`, before you conclude that
+nothing was decided. Run `vrdx show <id> --json` only when `body_truncated` is true.
 
 Only `accepted` records currently apply; `proposed` is under discussion and the
 rest are history. A missing collection means nothing has been decided yet.
-Follow an applicable accepted decision, or propose a record that supersedes it.
+Follow an applicable accepted decision, or suggest a change as described below.
 Do not silently contradict one.
 
 ## After deciding
@@ -38,9 +40,7 @@ Record a choice once the user has agreed to it, or once it falls within scope
 the user explicitly delegated. One record per choice. Skip routine edits, bug
 fixes, progress notes and choices that are already recorded.
 
-1. Run `vrdx guide --json` once for the input schema and writing rules.
-2. Submit one JSON object with `title`, `decision`, `why`, `consequences` and
-   optional `tags`:
+1. Submit one JSON object:
 
    ```sh
    vrdx new --from-json - --json <<'JSON'
@@ -48,20 +48,30 @@ fixes, progress notes and choices that are already recorded.
    JSON
    ```
 
-   Aim for under 150 words. The default status is `proposed`; add
-   `"status":"accepted"` only when the user explicitly made the decision.
-3. If it replaces an earlier record, edit the Markdown: set the old record's
-   status to `superseded` and put its full ID in the new record's `supersedes`.
-   Use `depends_on` and `related_to` for other links.
-4. Run `vrdx validate --json` and repair any finding using its hint.
-5. Report the created ID, path and status. Commit the record with the change it
-   explains.
+   Aim for a 3-7 word title and under 150 words. The default status is `proposed`;
+   add `"status":"accepted"` only when the user explicitly made the decision. Run
+   `vrdx guide --json` (long) only for a field not shown here or an unclear error.
+2. If the choice replaces an earlier record, follow the next section.
+3. Run `vrdx validate --json` and repair any finding using its hint.
+4. Report the ID, status and path. `file` in the reply is relative to the
+   collection folder, so report `decisions/<file>`. Commit the record with the
+   change it explains.
 
-Do not invent reasons, dates or approval. Keep credentials and private data out
-of records.
+Do not invent reasons, dates or approval. Keep credentials and private data out.
+
+## Replacing a decision
+
+The new record must be `accepted`. Create it, then edit both `+++` headers before
+you run another vrdx command, because queries refuse a half-linked collection:
+
+- old record: `status = "superseded"`
+- new record: `supersedes = ["FULL_OLD_ID"]`
+
+A `proposed` record cannot supersede anything. To suggest a change, create a
+`proposed` record and add `related_to = ["FULL_OLD_ID"]` to its header. Once the
+user agrees, set it to `accepted` and make the two edits above.
 
 ## Onboarding an existing project
 
 If the repository already has ADRs, a decision log or similar notes, import them
-once as a consistent baseline. `vrdx init` lists directories it recognises.
-Follow [references/onboarding.md](references/onboarding.md).
+once by following [references/onboarding.md](references/onboarding.md).

@@ -240,6 +240,7 @@ paste. The [AI guide](docs/ai-guide.md) covers the whole workflow.
 | `rebuild` | Export all records and links as JSON |
 | `dashboard` | Browse the records in your browser |
 | `init` | Set up coding agents in this repository |
+| `completions bash\|zsh\|fish` | Print a completion script for your shell |
 | `prompt "Title"` | Print a prompt for an AI chat |
 | `guide` | Explain the format and writing conventions |
 

@@ -133,7 +133,7 @@ pub(super) fn serve(directory: &Path, port: u16, json_output: bool) -> Result<()
     // are still browsable with visible findings.
     Graph::load(&directory)?;
     let server =
-        Server::http(("127.0.0.1", port)).map_err(|error| Error::new("io", error.to_string()))?;
+        Server::http(("127.0.0.1", port)).map_err(|error| Error::bind(port, error.as_ref()))?;
     let address = server
         .server_addr()
         .to_ip()

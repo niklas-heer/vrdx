@@ -348,7 +348,7 @@ fn editor_uses_quoted_arguments_and_preserves_failed_drafts() {
     use std::os::unix::fs::PermissionsExt;
     let root = TempDir::new().unwrap();
     let editor = root.path().join("my editor");
-    fs::write(&editor, "#!/bin/sh\ntest \"$1\" = '--wait' || exit 3\nshift\n/usr/bin/sed 's/One sentence: what are we choosing?/Use a local cache./' \"$1\" > \"$1.edited\"\n/bin/mv \"$1.edited\" \"$1\"\n").unwrap();
+    fs::write(&editor, "#!/bin/sh\ntest \"$1\" = '--wait' || exit 3\nshift\nsed 's/One sentence: what are we choosing?/Use a local cache./' \"$1\" > \"$1.edited\"\nmv \"$1.edited\" \"$1\"\n").unwrap();
     fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
     let output = Command::new(binary())
         .args(["new", "Local cache", "--edit"])
@@ -376,6 +376,8 @@ fn editor_uses_quoted_arguments_and_preserves_failed_drafts() {
             .args(["new", "Failed draft", "--edit"])
             .env_remove("VISUAL")
             .env("EDITOR", format!("'{}'", editor.display()))
+            // Retained drafts disappear with this test's own folder.
+            .env("TMPDIR", root.path())
             .current_dir(root.path())
             .output()
             .unwrap();
@@ -389,7 +391,6 @@ fn editor_uses_quoted_arguments_and_preserves_failed_drafts() {
             .next()
             .unwrap();
         assert!(Path::new(retained).is_file());
-        fs::remove_file(retained).unwrap();
         assert_eq!(
             success(root.path(), &["rebuild"], None)["graph"]["decisions"]
                 .as_object()
@@ -425,4 +426,364 @@ fn one_relocated_executable_bootstraps_without_runtime_tools_or_assets() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert_eq!(response(&output)["ok"], true);
     }
+}
+
+fn invalid_input(output: &Output) -> Value {
+    let result = response(output);
+    assert_eq!(output.status.code(), Some(2), "{result}");
+    assert_eq!(result["error"]["code"], "invalid_input", "{result}");
+    result["error"].clone()
+}
+
+#[test]
+fn json_input_must_be_an_object_with_a_string_status() {
+    let root = TempDir::new().unwrap();
+    let array = json!(["Title", "Decision.", "Why.", ["Consequence."]]);
+    let mut tagged = payload();
+    tagged["status"] = json!({"accepted": null});
+    let duplicate = payload()
+        .to_string()
+        .replacen('{', "{\"title\":\"Twice\",", 1);
+    for input in [array.to_string(), tagged.to_string(), duplicate] {
+        invalid_input(&run(
+            root.path(),
+            &["new", "--from-json", "-"],
+            Some(&input),
+        ));
+        assert!(!root.path().join("decisions").exists(), "{input}");
+    }
+    // Leading whitespace and an escaped status are still ordinary JSON.
+    let mut accepted = payload();
+    accepted["status"] = json!("accepted");
+    let input = format!("\n  {accepted}").replace("\"accepted\"", "\"\\u0061ccepted\"");
+    let created = success(root.path(), &["new", "--from-json", "-"], Some(&input));
+    assert_eq!(created["decision"]["status"], "accepted");
+}
+
+#[test]
+fn markdown_status_must_be_a_string() {
+    let root = TempDir::new().unwrap();
+    let created = success(root.path(), &["new", "Local cache"], None);
+    let path = root.path().join(created["path"].as_str().unwrap());
+    let source = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        source.replace("status = \"proposed\"", "status = { proposed = {} }"),
+    )
+    .unwrap();
+    let output = run(root.path(), &["validate"], None);
+    assert_eq!(output.status.code(), Some(1));
+    let finding = &response(&output)["data"]["findings"][0];
+    assert_eq!(finding["code"], "invalid_record", "{finding}");
+}
+
+#[test]
+fn invalid_creation_input_exits_2_with_a_specific_hint() {
+    let root = TempDir::new().unwrap();
+    for (args, field, value, hint) in [
+        (
+            vec!["--date", "2026-02-30"],
+            "date",
+            json!("2026-02-30"),
+            "YYYY-MM-DD",
+        ),
+        (
+            vec!["--date", "20260219"],
+            "date",
+            json!("20260219"),
+            "YYYY-MM-DD",
+        ),
+        (
+            vec!["--tag", "Cache", "--tag", "cache"],
+            "tags",
+            json!(["Cache", "cache"]),
+            "once",
+        ),
+        (vec!["--tag", " x"], "tags", json!([" x"]), "spaces"),
+        (
+            vec!["--status", "superseded"],
+            "status",
+            json!("superseded"),
+            "supersedes",
+        ),
+    ] {
+        let mut command = vec!["new", "Local cache"];
+        command.extend(args);
+        let mut input = payload();
+        input[field] = value;
+        for output in [
+            run(root.path(), &command, None),
+            run(
+                root.path(),
+                &["new", "--from-json", "-"],
+                Some(&input.to_string()),
+            ),
+        ] {
+            let error = invalid_input(&output);
+            assert!(error["hint"].as_str().unwrap().contains(hint), "{error}");
+            assert!(!root.path().join("decisions").exists());
+        }
+    }
+    let error = invalid_input(&run(root.path(), &["new", " "], None));
+    assert!(error["hint"].as_str().unwrap().contains("title"), "{error}");
+    fs::write(root.path().join("body.md"), [0xff, 0xfe]).unwrap();
+    invalid_input(&run(
+        root.path(),
+        &["new", "Local cache", "--body-file", "body.md"],
+        None,
+    ));
+
+    // Problems in the existing collection are not input errors.
+    fs::create_dir(root.path().join("decisions")).unwrap();
+    fs::write(root.path().join("decisions/broken.md"), "broken").unwrap();
+    let output = run(root.path(), &["new", "Local cache"], None);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(response(&output)["error"]["code"], "invalid_collection");
+    invalid_input(&run(
+        root.path(),
+        &["new", "Local cache", "--status", "superseded"],
+        None,
+    ));
+}
+
+#[test]
+fn creation_only_advertises_the_statuses_it_accepts() {
+    let root = TempDir::new().unwrap();
+    let allowed = "proposed, accepted, rejected, deprecated]";
+    let help = success(root.path(), &["new", "--help"], None);
+    let help = help["help"].as_str().unwrap();
+    assert!(help.contains(allowed), "{help}");
+    let guide = success(root.path(), &["guide"], None);
+    assert_eq!(
+        guide["new_input"]["schema"]["properties"]["status"]["enum"],
+        json!(["proposed", "accepted", "rejected", "deprecated"])
+    );
+    let usage = guide["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|command| command["name"] == "new")
+        .unwrap()["usage"]
+        .as_str()
+        .unwrap();
+    assert!(
+        usage.contains("proposed|accepted|rejected|deprecated"),
+        "{usage}"
+    );
+    // Filters still offer every status.
+    let help = success(root.path(), &["list", "--help"], None);
+    assert!(help["help"].as_str().unwrap().contains("superseded]"));
+}
+
+#[cfg(unix)]
+fn edit(root: &Path, script: &str, title: &str, temporary: &Path) -> Output {
+    use std::os::unix::fs::PermissionsExt;
+    let editor = root.join("editor");
+    fs::write(&editor, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+    Command::new(binary())
+        .args(["new", title, "--edit"])
+        .env("VISUAL", format!("'{}'", editor.display()))
+        .env("TMPDIR", temporary)
+        .current_dir(root)
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_draft_inside_the_collection_is_not_a_decision() {
+    let root = TempDir::new().unwrap();
+    let decisions = root.path().join("decisions");
+    fs::create_dir(&decisions).unwrap();
+    let output = edit(root.path(), "exit 7", "Failed draft", &decisions);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    let retained = error
+        .split("Draft retained at ")
+        .nth(1)
+        .unwrap()
+        .split(". Repair it")
+        .next()
+        .unwrap();
+    assert!(
+        fs::read_to_string(retained)
+            .unwrap()
+            .contains("Failed draft")
+    );
+    assert_eq!(success(root.path(), &["validate"], None)["records"], 0);
+
+    // The advice in the message works: the repaired copy becomes a decision.
+    fs::copy(retained, decisions.join("repaired.md")).unwrap();
+    assert_eq!(success(root.path(), &["validate"], None)["records"], 1);
+
+    // A published draft leaves nothing behind.
+    let empty = root.path().join("temporary");
+    fs::create_dir(&empty).unwrap();
+    assert!(
+        edit(root.path(), "exit 0", "Published", &empty)
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_editor_keeps_comments_and_formats_the_metadata() {
+    let root = TempDir::new().unwrap();
+    let script = "sed -e 's/^title = /# Agreed with the platform team.\\\ntitle=/' -e 's/^status = .*/status   =  \"accepted\" # approved/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"";
+    let output = edit(root.path(), script, "Local cache", root.path());
+    assert!(output.status.success(), "{output:?}");
+    let path = fs::read_dir(root.path().join("decisions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let source = fs::read_to_string(path).unwrap();
+    assert!(
+        source.contains("# Agreed with the platform team.\ntitle = \"Local cache\"\n"),
+        "{source}"
+    );
+    assert!(
+        source.contains("status = \"accepted\" # approved\n"),
+        "{source}"
+    );
+    success(root.path(), &["fmt", "--check"], None);
+
+    let output = edit(
+        root.path(),
+        "sed 's/^date = .*/date = \"2026-02-30\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"",
+        "Bad date",
+        root.path(),
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .starts_with("invalid_input: ")
+    );
+    assert_eq!(success(root.path(), &["validate"], None)["records"], 1);
+}
+
+#[test]
+fn prompt_commands_name_the_selected_directory() {
+    let root = TempDir::new().unwrap();
+    let output = Command::new(binary())
+        .args(["prompt", "Local cache", "--dir", "team docs/it's"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let commands: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("vrdx "))
+        .map(|line| shlex::split(line).unwrap())
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            vec![
+                "--dir",
+                "team docs/it's",
+                "new",
+                "--from-json",
+                "decision.json",
+                "--json"
+            ],
+            vec!["--dir", "team docs/it's", "validate"],
+        ],
+        "{text}"
+    );
+}
+
+#[test]
+fn new_reports_a_path_people_can_open() {
+    let root = TempDir::new().unwrap();
+    let created = success(root.path(), &["new", "Local cache"], None);
+    let file = created["decision"]["file"].as_str().unwrap();
+    assert_eq!(created["path"], format!("decisions/{file}"));
+    let human = Command::new(binary())
+        .args(["new", "Second choice", "--dir", "docs/decisions"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8(human.stdout).unwrap();
+    let path = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("File: "))
+        .unwrap();
+    assert!(path.starts_with("docs/decisions/"), "{text}");
+    assert!(root.path().join(path).is_file());
+}
+
+#[test]
+fn validate_warns_about_template_text_without_failing() {
+    let root = TempDir::new().unwrap();
+    let edited = success(
+        root.path(),
+        &["new", "--from-json", "-"],
+        Some(&payload().to_string()),
+    );
+    let result = success(root.path(), &["validate"], None);
+    assert_eq!(result["warnings"], json!([]));
+    let untouched = success(root.path(), &["new", "Untouched"], None);
+    let partial = success(root.path(), &["new", "Partly written"], None);
+    let path = root.path().join(partial["path"].as_str().unwrap());
+    let source = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        source.replace("One sentence: what are we choosing?", "Use a local cache."),
+    )
+    .unwrap();
+    let result = success(root.path(), &["validate"], None);
+    assert_eq!(result["valid"], true);
+    assert_eq!(result["findings"], json!([]));
+    let warnings = result["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{result}");
+    for warning in warnings {
+        assert_eq!(warning["code"], "unedited_template");
+        assert_ne!(warning["file"], edited["decision"]["file"]);
+        assert!(!warning["hint"].as_str().unwrap().is_empty());
+    }
+    let human = Command::new(binary())
+        .arg("validate")
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("Collection is valid."), "{text}");
+    assert!(
+        text.contains(untouched["decision"]["file"].as_str().unwrap()),
+        "{text}"
+    );
+    assert!(text.contains("unedited_template"), "{text}");
+}
+
+#[test]
+fn completions_cover_the_documented_shells() {
+    let root = TempDir::new().unwrap();
+    for (shell, marker) in [
+        ("bash", "complete -F _vrdx"),
+        ("zsh", "#compdef vrdx"),
+        ("fish", "complete -c vrdx"),
+    ] {
+        let output = Command::new(binary())
+            .args(["completions", shell])
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let script = String::from_utf8(output.stdout).unwrap();
+        assert!(script.contains(marker), "{shell}: {script}");
+        assert!(script.contains("supersed") && script.contains("context"));
+        let data = success(root.path(), &["completions", shell], None);
+        assert_eq!(data["shell"], shell);
+        assert_eq!(data["script"].as_str().unwrap(), script.trim_end());
+    }
+    let output = run(root.path(), &["completions", "tcsh"], None);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
