@@ -314,6 +314,69 @@ fn slow_readers_do_not_block_other_requests() {
     }
 }
 
+/// A browser opens several connections at once and keeps them open.
+#[test]
+fn every_connection_of_a_burst_is_answered() {
+    let directory = TempDir::new().unwrap();
+    let server = Dashboard::start(directory.path());
+    // Bursts of different sizes, with a pause in which a server can put threads to rest.
+    for round in 0..40 {
+        std::thread::sleep(Duration::from_millis(20));
+        let mut open: Vec<_> = (0..2 + round % 11)
+            .map(|_| TcpStream::connect(&server.address).unwrap())
+            .collect();
+        for stream in &mut open {
+            write!(
+                stream,
+                "GET /logo.svg HTTP/1.1\r\nHost: {}\r\n\r\n",
+                server.address
+            )
+            .unwrap();
+        }
+        for stream in &mut open {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut start = [0; 12];
+            stream
+                .read_exact(&mut start)
+                .unwrap_or_else(|error| panic!("round {round}: {error}"));
+            assert_eq!(&start, b"HTTP/1.1 200");
+        }
+    }
+}
+
+#[test]
+fn unusual_requests_get_a_clear_answer() {
+    let directory = TempDir::new().unwrap();
+    let server = Dashboard::start(directory.path());
+    let raw = |parts: &[&str]| {
+        let mut stream = TcpStream::connect(&server.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        for part in parts {
+            stream.write_all(part.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    };
+    let host = format!("Host: {}\r\n", server.address);
+    let rest = format!("st: {}\r\n", server.address);
+    // A request may arrive in pieces, and other local tools may have set large cookies.
+    assert!(raw(&["GE", "T / HTTP/1.1\r\nHo", &rest, "\r", "\n"]).starts_with("HTTP/1.1 200"));
+    let cookie = format!("Cookie: a={}\r\n", "b".repeat(20_000));
+    assert!(raw(&["GET / HTTP/1.1\r\n", &host, &cookie, "\r\n"]).starts_with("HTTP/1.1 200"));
+    let body = format!("POST / HTTP/1.1\r\n{host}Content-Length: 9\r\n\r\nsome text");
+    assert!(raw(&[&body]).starts_with("HTTP/1.1 405"));
+    assert!(raw(&["not http\r\n\r\n"]).starts_with("HTTP/1.1 400"));
+    let endless = format!("GET / HTTP/1.1\r\nX: {}", "x".repeat(70_000));
+    assert!(raw(&[&endless]).starts_with("HTTP/1.1 400"));
+    assert!(server.get("/").starts_with("HTTP/1.1 200"));
+}
+
 const OTHER: &str = "01BX5ZZKBKACTAV9WEVGEMMVRZ";
 
 /// A collection with one record whose body is under test and one link target.

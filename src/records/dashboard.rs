@@ -1,18 +1,22 @@
 //! A read-only loopback view. Every API request rebuilds from the source files.
 
-use super::{Error, Graph};
+use super::{
+    Error, Graph,
+    http::{self, Answer, Request},
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{self, Write},
+    net::TcpListener,
     path::Path,
-    sync::{Arc, mpsc},
-    thread,
 };
-use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
-/// Requests answered at the same time, so one slow reader does not hold up others.
-const WORKERS: usize = 4;
+/// Sent with every answer.
+const HEADERS: &str = "Cache-Control: no-store\r\n\
+X-Content-Type-Options: nosniff\r\n\
+Referrer-Policy: no-referrer\r\n\
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n";
 
 fn envelope(result: Result<Value, Error>) -> (u16, String) {
     match result {
@@ -129,11 +133,7 @@ fn api(directory: &Path, collection: &Value, url: &str) -> Result<Value, Error> 
 }
 
 fn trusted(request: &Request, port: u16) -> bool {
-    let mut hosts = request
-        .headers()
-        .iter()
-        .filter(|header| header.field.equiv("Host"))
-        .map(|header| header.value.as_str());
+    let mut hosts = request.values("Host");
     let (Some(host), None) = (hosts.next(), hosts.next()) else {
         return false;
     };
@@ -141,97 +141,61 @@ fn trusted(request: &Request, port: u16) -> bool {
     ["127.0.0.1", "localhost"]
         .iter()
         .any(|name| host.eq_ignore_ascii_case(&format!("{name}:{port}")))
-        && request.headers().iter().all(|header| {
-            if header.field.equiv("Origin") {
-                header.value.as_str().eq_ignore_ascii_case(&origin)
-            } else if header.field.equiv("Sec-Fetch-Site") {
-                matches!(header.value.as_str(), "same-origin" | "none")
-            } else {
-                true
-            }
-        })
+        && request
+            .values("Origin")
+            .all(|value| value.eq_ignore_ascii_case(&origin))
+        && request
+            .values("Sec-Fetch-Site")
+            .all(|value| matches!(value, "same-origin" | "none"))
 }
 
-fn respond(request: Request, status: u16, content_type: &str, body: String) {
-    let mut response = Response::from_string(body).with_status_code(StatusCode(status));
-    for (name, value) in [
-        ("Content-Type", content_type),
-        ("Cache-Control", "no-store"),
-        ("X-Content-Type-Options", "nosniff"),
-        ("Referrer-Policy", "no-referrer"),
-        (
-            "Content-Security-Policy",
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
-        ),
-    ] {
-        if let Ok(header) = Header::from_bytes(name, value) {
-            response.add_header(header);
-        }
+fn handle(request: &Request, directory: &Path, collection: &Value, port: u16) -> Answer {
+    if !trusted(request, port) {
+        return Answer::text(403, "Local same-origin requests only.\n");
     }
-    // A browser closing its tab must not stop the dashboard.
-    let _ = request.respond(response);
-}
-
-fn handle(request: Request, directory: &Path, collection: &Value, port: u16) {
-    if !trusted(&request, port) {
-        respond(
-            request,
-            403,
-            "text/plain; charset=utf-8",
-            "Local same-origin requests only.\n".into(),
-        );
-        return;
+    if request.method != "GET" {
+        return Answer::text(405, "Read-only dashboard; use GET.\n");
     }
-    if request.method() != &Method::Get {
-        respond(
-            request,
-            405,
-            "text/plain; charset=utf-8",
-            "Read-only dashboard; use GET.\n".into(),
-        );
-        return;
-    }
-    let (status, content_type, body) = match request.url() {
+    let (content_type, body) = match request.url.as_str() {
         "/" => (
-            200,
             "text/html; charset=utf-8",
-            include_str!("../../web/index.html").to_owned(),
+            include_str!("../../web/index.html"),
         ),
         "/app.js" => (
-            200,
             "text/javascript; charset=utf-8",
-            include_str!("../../web/app.js").to_owned(),
+            include_str!("../../web/app.js"),
         ),
         "/map.js" => (
-            200,
             "text/javascript; charset=utf-8",
-            include_str!("../../web/map.js").to_owned(),
+            include_str!("../../web/map.js"),
         ),
         "/theme.js" => (
-            200,
             "text/javascript; charset=utf-8",
-            include_str!("../../web/theme.js").to_owned(),
+            include_str!("../../web/theme.js"),
         ),
         "/style.css" => (
-            200,
             "text/css; charset=utf-8",
-            include_str!("../../web/style.css").to_owned(),
+            include_str!("../../web/style.css"),
         ),
-        "/logo.svg" | "/favicon.ico" => (
-            200,
-            "image/svg+xml",
-            include_str!("../../assets/logo.svg").to_owned(),
-        ),
+        "/logo.svg" | "/favicon.ico" => ("image/svg+xml", include_str!("../../assets/logo.svg")),
         url if url == "/api/graph"
             || url.starts_with("/api/record?")
             || url.starts_with("/api/suggest?") =>
         {
             let (status, body) = envelope(api(directory, collection, url));
-            (status, "application/json; charset=utf-8", body)
+            return Answer {
+                status,
+                content_type: "application/json; charset=utf-8",
+                body: body.into(),
+            };
         }
-        _ => (404, "text/plain; charset=utf-8", "Not found.\n".into()),
+        _ => return Answer::text(404, "Not found.\n"),
     };
-    respond(request, status, content_type, body);
+    Answer {
+        status: 200,
+        content_type,
+        body: body.into(),
+    }
 }
 
 pub(super) fn serve(directory: &Path, port: u16, json_output: bool) -> Result<(), Error> {
@@ -240,12 +204,9 @@ pub(super) fn serve(directory: &Path, port: u16, json_output: bool) -> Result<()
     // the records, and invalid ones are still browsable with visible findings.
     std::fs::read_dir(&directory)?;
     let collection = describe(&directory)?;
-    let server =
-        Server::http(("127.0.0.1", port)).map_err(|error| Error::bind(port, error.as_ref()))?;
-    let address = server
-        .server_addr()
-        .to_ip()
-        .ok_or_else(|| Error::new("io", "Dashboard did not bind a TCP socket"))?;
+    let listener =
+        TcpListener::bind(("127.0.0.1", port)).map_err(|error| Error::bind(port, &error))?;
+    let address = listener.local_addr()?;
     let url = format!("http://{address}");
     let startup = if json_output {
         json!({"schema_version":1,"ok":true,"data":{"url":url,"read_only":true,"directory":directory}}).to_string()
@@ -260,26 +221,8 @@ pub(super) fn serve(directory: &Path, port: u16, json_output: bool) -> Result<()
         writeln!(stdout, "{startup}")?;
         stdout.flush()?;
     }
-    let shared = Arc::new((server, directory, collection));
-    let (failed, failure) = mpsc::channel();
-    for _ in 0..WORKERS {
-        let (shared, failed) = (Arc::clone(&shared), failed.clone());
-        thread::Builder::new().spawn(move || {
-            let (server, directory, collection) = &*shared;
-            let error = loop {
-                match server.recv() {
-                    Ok(request) => handle(request, directory, collection, address.port()),
-                    Err(error) => break error,
-                }
-            };
-            let _ = failed.send(error);
-        })?;
-    }
-    drop(failed);
-    // Returning ends the process and with it the workers, also those that still
-    // write to a slow reader.
-    Err(failure.recv().map_or_else(
-        |_| Error::new("io", "The dashboard stopped answering requests"),
-        Error::from,
-    ))
+    let error = http::serve(&listener, HEADERS, move |request| {
+        handle(request, &directory, &collection, address.port())
+    });
+    Err(error.into())
 }

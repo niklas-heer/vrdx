@@ -38,7 +38,7 @@ What changed in each vrdx release, written for people who use it. Versions follo
 - `vrdx context` no longer matches short words against the random part of an ID. Before, a question about a "DB" could rank an unrelated record first.
 - `vrdx prompt` uses your `--dir` in the commands it prints.
 - `vrdx dashboard` tells you when another program uses its port, and suggests another one.
-- One slow connection no longer blocks the dashboard for your other tabs.
+- The dashboard always answers. Before, a page could hang while it loaded, or while another tab read slowly.
 - The dashboard displays tables, nested lists, task lists and links between records correctly. Raw HTML stays visible as text.
 - A changed file no longer moves your scroll position or keyboard focus in the dashboard.
 - The dashboard says so when its server has stopped, when a record is missing and when a file could not be read.

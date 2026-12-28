@@ -5,6 +5,7 @@ mod authoring;
 pub mod cli;
 mod dashboard;
 mod formatting;
+mod http;
 mod init;
 mod markdown;
 mod render;
@@ -39,11 +40,8 @@ impl Error {
         self
     }
     /// Explain why the dashboard could not listen on `port`.
-    pub(crate) fn bind(port: u16, error: &(dyn std::error::Error + 'static)) -> Self {
-        let used = error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse);
-        if used {
+    pub(crate) fn bind(port: u16, error: &std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
             Self::new("port_in_use", format!("Port {port} is already in use"))
         } else {
             Self::new("io", error.to_string())
