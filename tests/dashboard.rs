@@ -5,7 +5,7 @@
     reason = "Fixture failures should fail tests immediately"
 )]
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -74,10 +74,16 @@ impl Dashboard {
     fn get(&self, path: &str) -> String {
         self.request("GET", path, &self.address, "")
     }
-    fn graph(&self) -> Value {
-        let response = self.get("/api/graph");
+    fn json(&self, path: &str) -> Value {
+        let response = self.get(path);
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+    fn graph(&self) -> Value {
+        self.json("/api/graph")
+    }
+    fn content(&self, id: &str) -> Value {
+        self.json(&format!("/api/record?id={id}"))["data"]["content"].take()
     }
 }
 impl Drop for Dashboard {
@@ -165,7 +171,14 @@ fn dashboard_bundles_assets_and_restricts_network_and_filesystem_access() {
             .unwrap()
             .is_empty()
     );
-    for path in ["/", "/app.js", "/style.css", "/logo.svg"] {
+    for path in [
+        "/",
+        "/theme.js",
+        "/map.js",
+        "/app.js",
+        "/style.css",
+        "/logo.svg",
+    ] {
         let response = server.get(path);
         assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
         assert!(response.contains("Content-Security-Policy:"));
@@ -225,4 +238,199 @@ fn dashboard_bundles_assets_and_restricts_network_and_filesystem_access() {
             .starts_with("HTTP/1.1 404")
     );
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+const OTHER: &str = "01BX5ZZKBKACTAV9WEVGEMMVRZ";
+
+/// A collection with one record whose body is under test and one link target.
+fn write_body(directory: &Path, body: &str) {
+    let head = record("Render Markdown");
+    let head = head.split_once("## Decision").unwrap().0;
+    fs::write(directory.join("body.md"), format!("{head}{body}")).unwrap();
+    fs::write(
+        directory.join("other record.md"),
+        record("Another record").replace(ID, OTHER),
+    )
+    .unwrap();
+}
+
+#[test]
+fn record_content_is_a_tree_of_known_nodes() {
+    let directory = TempDir::new().unwrap();
+    write_body(
+        directory.path(),
+        "| Option | Cost |\n| --- | ---: |\n| Redis | *10* |\n\n- One wraps\n  over two lines\n  - Nested\n- [x] Done\n\n3. First\n\n   ```sh\n   vrdx list\n   ```\n4. Second\n\n> Two\n> lines\n\n~~~\n# code\n~~~\n\n---\n\n~~gone~~ \\*plain\\*\n",
+    );
+    let server = Dashboard::start(directory.path());
+    assert_eq!(
+        server.content(ID),
+        json!([
+            {"t":"table","align":["","right"],"c":[
+                {"t":"thead","c":[{"t":"td","c":["Option"]},{"t":"td","c":["Cost"]}]},
+                {"t":"tr","c":[{"t":"td","c":["Redis"]},{"t":"td","c":[{"t":"em","c":["10"]}]}]}
+            ]},
+            {"t":"ul","c":[
+                {"t":"li","c":["One wraps\nover two lines",{"t":"ul","c":[{"t":"li","c":["Nested"]}]}]},
+                {"t":"li","c":[{"t":"task","done":true},"Done"]}
+            ]},
+            {"t":"ol","start":3,"c":[
+                {"t":"li","c":[{"t":"p","c":["First"]},{"t":"pre","c":["vrdx list\n"]}]},
+                {"t":"li","c":[{"t":"p","c":["Second"]}]}
+            ]},
+            {"t":"quote","c":[{"t":"p","c":["Two\nlines"]}]},
+            {"t":"pre","c":["# code\n"]},
+            {"t":"hr"},
+            {"t":"p","c":[{"t":"del","c":["gone"]}," *plain*"]}
+        ])
+    );
+    // The collection request does not carry the parsed content.
+    assert!(!server.get("/api/graph").contains("\"content\""));
+}
+
+#[test]
+fn record_content_keeps_html_as_text_and_links_only_safe_addresses() {
+    let directory = TempDir::new().unwrap();
+    write_body(
+        directory.path(),
+        "<script>alert(1)</script>\n\nA <img src=x onerror=alert(2)> b\n\n[web](https://example.com/a_(b)) [mail](mailto:a@example.com) <b@example.com> [bad](javascript:alert(1)) [entity](java&#10;script:alert(1)) [data](data:text/html,x) [caps](JaVaScRiPt:alert(1)) [slashes](//evil.example) [other](./other%20record.md#why) [gone](missing.md) ![diagram](https://example.com/x.png) [![badge](https://example.com/b.svg)](https://example.com)\n",
+    );
+    let server = Dashboard::start(directory.path());
+    let content = server.content(ID);
+    assert_eq!(
+        content[0],
+        json!({"t":"html","c":["<script>alert(1)</script>\n"]})
+    );
+    assert_eq!(
+        content[1],
+        json!({"t":"p","c":["A <img src=x onerror=alert(2)> b"]})
+    );
+    let links: Vec<&Value> = content[2]["c"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| node.is_object())
+        .collect();
+    let targets: Vec<&Value> = links.iter().map(|node| &node["link"]).collect();
+    assert_eq!(
+        json!(targets),
+        json!([
+            {"href":"https://example.com/a_(b)"},
+            {"href":"mailto:a@example.com"},
+            {"href":"mailto:b@example.com"},
+            {"target":"javascript:alert(1)"},
+            {"target":"java\nscript:alert(1)"},
+            {"target":"data:text/html,x"},
+            {"target":"JaVaScRiPt:alert(1)"},
+            {"target":"//evil.example"},
+            {"record":OTHER},
+            {"target":"missing.md"},
+            {"href":"https://example.com/x.png"},
+            {"href":"https://example.com"}
+        ])
+    );
+    assert_eq!(links[10]["t"], "img");
+    // HTML cannot nest links, so an image inside a link has none of its own.
+    assert_eq!(links[11]["c"], json!([{"t":"img","c":["badge"]}]));
+}
+
+#[test]
+fn record_endpoint_rejects_bad_ids_and_foreign_requests() {
+    let directory = TempDir::new().unwrap();
+    write_body(directory.path(), "Text\n");
+    let server = Dashboard::start(directory.path());
+    let error = |path: &str| {
+        let response = server.get(path);
+        let status = response.split(' ').nth(1).unwrap().to_owned();
+        let value: Value =
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(value["ok"], false, "{path}");
+        assert!(!value["error"]["hint"].as_str().unwrap().is_empty());
+        (status, value["error"]["code"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(
+        error("/api/record?id=01AAAAAAAAAAAAAAAAAAAAAAAA"),
+        ("404".into(), "not_found".into())
+    );
+    for path in [
+        "/api/record?id=",
+        "/api/record?id=01ARZ3",
+        "/api/record?id=01arz3ndektsv4rrffq69g5fav",
+        "/api/record?id=..%2fbody.md",
+        "/api/record?id=01ARZ3NDEKTSV4RRFFQ69G5FAV&x=1",
+        "/api/record?other=1",
+    ] {
+        assert_eq!(error(path), ("400".into(), "usage".into()), "{path}");
+    }
+    let path = format!("/api/record?id={ID}");
+    assert!(
+        server
+            .request("GET", &path, "evil.example", "")
+            .starts_with("HTTP/1.1 403")
+    );
+    assert!(
+        server
+            .request(
+                "GET",
+                &path,
+                &server.address,
+                "Origin: https://evil.example\r\n"
+            )
+            .starts_with("HTTP/1.1 403")
+    );
+    // Another unreadable file does not hide a readable record.
+    fs::write(directory.path().join("broken.md"), "missing metadata").unwrap();
+    assert_eq!(server.content(ID), json!([{"t":"p","c":["Text"]}]));
+}
+
+#[test]
+fn record_content_limits_nesting() {
+    fn depth(value: &Value) -> usize {
+        value["c"]
+            .as_array()
+            .map_or(0, |nodes| nodes.iter().map(depth).max().unwrap_or(0) + 1)
+    }
+    let directory = TempDir::new().unwrap();
+    write_body(directory.path(), "");
+    let server = Dashboard::start(directory.path());
+    for body in [
+        format!("{} deep", ">".repeat(20_000)),
+        format!("{} deep", "- ".repeat(5_000)),
+        format!("{}deep{}", "*a **b ".repeat(1_000), "** *".repeat(1_000)),
+        format!(
+            "{} | a | b |\n{0} | - | - |\n{0} | deep | d |",
+            ">".repeat(31)
+        ),
+    ] {
+        write_body(directory.path(), &body);
+        let content = server.content(ID);
+        assert!(content.to_string().contains("deep"));
+        let deepest = content.as_array().unwrap().iter().map(depth).max().unwrap();
+        assert!(deepest <= 33, "{deepest}");
+    }
+}
+
+#[test]
+fn collection_is_named_after_its_project() {
+    let root = TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let repository = root.join("shop");
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    for (directory, name, path) in [
+        ("orders-api/decisions", "orders-api", "decisions"),
+        ("orders-api/docs/decisions", "orders-api", "docs/decisions"),
+        // A service inside a larger repository keeps its own name.
+        ("shop/billing/decisions", "billing", "decisions"),
+        ("shop/notes/adr", "shop", "notes/adr"),
+    ] {
+        let directory = root.join(directory);
+        fs::create_dir_all(&directory).unwrap();
+        let server = Dashboard::start(&directory);
+        let collection = server.graph()["data"]["collection"].take();
+        assert_eq!(collection["name"], name);
+        assert_eq!(collection["path"], path);
+        assert_eq!(
+            collection["command"],
+            format!("vrdx --dir {}", directory.display())
+        );
+    }
 }

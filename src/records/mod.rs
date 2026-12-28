@@ -6,6 +6,7 @@ pub mod cli;
 mod dashboard;
 mod formatting;
 mod init;
+mod markdown;
 mod render;
 
 use serde::{Deserialize, Serialize};

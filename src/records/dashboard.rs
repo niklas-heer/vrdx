@@ -3,6 +3,7 @@
 use super::{Error, Graph};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::{self, Write},
     path::Path,
 };
@@ -26,10 +27,89 @@ fn envelope(result: Result<Value, Error>) -> (u16, String) {
     }
 }
 
-fn api(directory: &Path, url: &str) -> Result<Value, Error> {
+/// The folder a reader would call the project, so two dashboards look different.
+fn project_root(directory: &Path) -> &Path {
+    let is_named = |path: &Path, names: &[&str]| {
+        path.file_name()
+            .is_some_and(|name| names.iter().any(|expected| name == *expected))
+    };
+    // The usual layout names its project directly, also inside a monorepo.
+    if !is_named(directory, &["decisions"])
+        && let Some(root) = directory
+            .ancestors()
+            .find(|path| path.join(".git").exists())
+    {
+        return root;
+    }
+    directory
+        .ancestors()
+        .skip(1)
+        .find(|path| !is_named(path, &["docs", "doc"]))
+        .unwrap_or(directory)
+}
+
+/// Name the collection and the command that reaches it from the terminal where
+/// the dashboard was started.
+fn describe(directory: &Path) -> Value {
+    let root = project_root(directory);
+    let name = root
+        .file_name()
+        .or_else(|| directory.file_name())
+        .map_or_else(
+            || directory.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    let path = directory.strip_prefix(root).unwrap_or(directory);
+    let current = std::env::current_dir().and_then(|current| current.canonicalize());
+    let command = match &current {
+        Ok(current) if current.join("decisions") == directory => "vrdx".to_owned(),
+        _ => {
+            let reachable = current
+                .as_ref()
+                .ok()
+                .and_then(|current| directory.strip_prefix(current).ok())
+                .map_or_else(
+                    || directory.display().to_string(),
+                    |relative| relative.display().to_string(),
+                );
+            let reachable = if reachable.is_empty() {
+                "."
+            } else {
+                &reachable
+            };
+            let quoted = shlex::try_quote(reachable).unwrap_or_else(|_| reachable.into());
+            format!("vrdx --dir {quoted}")
+        }
+    };
+    json!({"name":name,"path":path,"command":command})
+}
+
+fn record(directory: &Path, id: &str) -> Result<Value, Error> {
+    if !super::valid_id(id) {
+        return Err(Error::new("usage", "Expected /api/record?id=ULID"));
+    }
+    let graph = Graph::load(directory)?;
+    let decision = graph
+        .decisions
+        .get(id)
+        .ok_or_else(|| Error::new("not_found", format!("No decision matches {id}")))?;
+    let files: BTreeMap<&str, &str> = graph
+        .decisions
+        .values()
+        .map(|decision| (decision.file.as_str(), decision.metadata.id.as_str()))
+        .collect();
+    Ok(json!({"id":id,"content":super::markdown::tree(&decision.body, &files)}))
+}
+
+fn api(directory: &Path, collection: &Value, url: &str) -> Result<Value, Error> {
+    if let Some(id) = url.strip_prefix("/api/record?id=") {
+        return record(directory, id);
+    }
     let graph = Graph::load(directory)?;
     if url == "/api/graph" {
-        return Ok(json!({"valid":graph.findings.is_empty(),"graph":graph}));
+        return Ok(
+            json!({"valid":graph.findings.is_empty(),"collection":collection,"graph":graph}),
+        );
     }
     let id = url
         .strip_prefix("/api/suggest?id=")
@@ -78,7 +158,7 @@ fn respond(request: Request, status: u16, content_type: &str, body: String) {
     let _ = request.respond(response);
 }
 
-fn handle(request: Request, directory: &Path, port: u16) {
+fn handle(request: Request, directory: &Path, collection: &Value, port: u16) {
     if !trusted(&request, port) {
         respond(
             request,
@@ -108,6 +188,16 @@ fn handle(request: Request, directory: &Path, port: u16) {
             "text/javascript; charset=utf-8",
             include_str!("../../web/app.js").to_owned(),
         ),
+        "/map.js" => (
+            200,
+            "text/javascript; charset=utf-8",
+            include_str!("../../web/map.js").to_owned(),
+        ),
+        "/theme.js" => (
+            200,
+            "text/javascript; charset=utf-8",
+            include_str!("../../web/theme.js").to_owned(),
+        ),
         "/style.css" => (
             200,
             "text/css; charset=utf-8",
@@ -118,8 +208,11 @@ fn handle(request: Request, directory: &Path, port: u16) {
             "image/svg+xml",
             include_str!("../../assets/logo.svg").to_owned(),
         ),
-        url if url == "/api/graph" || url.starts_with("/api/suggest?") => {
-            let (status, body) = envelope(api(directory, url));
+        url if url == "/api/graph"
+            || url.starts_with("/api/record?")
+            || url.starts_with("/api/suggest?") =>
+        {
+            let (status, body) = envelope(api(directory, collection, url));
             (status, "application/json; charset=utf-8", body)
         }
         _ => (404, "text/plain; charset=utf-8", "Not found.\n".into()),
@@ -129,9 +222,10 @@ fn handle(request: Request, directory: &Path, port: u16) {
 
 pub(super) fn serve(directory: &Path, port: u16, json_output: bool) -> Result<(), Error> {
     let directory = directory.canonicalize()?;
-    // Fail before announcing a URL if the directory cannot be read. Invalid records
-    // are still browsable with visible findings.
-    Graph::load(&directory)?;
+    // Fail before announcing a URL if the directory cannot be read. Requests read
+    // the records, and invalid ones are still browsable with visible findings.
+    std::fs::read_dir(&directory)?;
+    let collection = describe(&directory);
     let server =
         Server::http(("127.0.0.1", port)).map_err(|error| Error::bind(port, error.as_ref()))?;
     let address = server
@@ -154,6 +248,6 @@ pub(super) fn serve(directory: &Path, port: u16, json_output: bool) -> Result<()
     }
     loop {
         let request = server.recv()?;
-        handle(request, &directory, address.port());
+        handle(request, &directory, &collection, address.port());
     }
 }

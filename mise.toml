@@ -121,6 +121,10 @@ description = "Run website unit, Worker, vrdx parity and browser tests (setup in
 depends = ["site"]
 run = ["node --test website/unit.test.mjs", "node website/browser.test.cjs"]
 
+[tasks."test-dashboard"]
+description = "Test the bundled dashboard in a browser (setup in website/README.md)"
+run = ["cargo build --locked", "node web/browser.test.cjs"]
+
 [tasks."deploy-site"]
 description = "Publish vrdx.nheer.io with Cloudflare Wrangler (needs COUNTER_SERVICE)"
 depends = ["site"]
