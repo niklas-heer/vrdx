@@ -4,13 +4,13 @@ use super::ai::{Field, matches};
 use super::{Decision, Error, Graph, Metadata, Status};
 use clap::{
     Args, CommandFactory, FromArgMatches, Parser, Subcommand,
-    builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
+    builder::{PossibleValue, PossibleValuesParser, StringValueParser, TypedValueParser},
     parser::ValueSource,
 };
 use clap_complete::Shell;
 use serde_json::{Value, json};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -18,12 +18,25 @@ use std::{
 
 pub(super) const DEFAULT_DIR: &str = "decisions";
 
-/// The statuses `new` accepts. A superseded record parses too, although help and
-/// completions do not offer it, so creation can explain what to do instead.
-fn creation_status() -> impl TypedValueParser<Value = Status> {
-    let offered = Status::CREATION.map(|status| PossibleValue::new(status.label()));
-    let hidden = PossibleValue::new(Status::Superseded.label()).hide(true);
-    PossibleValuesParser::new(offered.into_iter().chain([hidden])).try_map(Status::try_from)
+/// Offers the statuses a new record can start with in help and completions.
+///
+/// Any other text parses too, so that creation reports it like invalid JSON input.
+#[derive(Clone)]
+struct CreationStatus;
+impl TypedValueParser for CreationStatus {
+    type Value = String;
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        argument: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<String, clap::Error> {
+        StringValueParser::new().parse_ref(command, argument, value)
+    }
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        let offered = Status::CREATION.map(|status| PossibleValue::new(status.label()));
+        Some(Box::new(offered.into_iter()))
+    }
 }
 
 fn completion_shell() -> impl TypedValueParser<Value = Shell> {
@@ -127,8 +140,8 @@ struct New {
     #[arg(long, conflicts_with = "from_json")]
     date: Option<String>,
     /// Starting status; defaults to proposed
-    #[arg(long, value_parser = creation_status(), conflicts_with = "from_json")]
-    status: Option<Status>,
+    #[arg(long, value_parser = CreationStatus, conflicts_with = "from_json")]
+    status: Option<String>,
     /// Repeat for multiple free-form tags
     #[arg(long = "tag", conflicts_with = "from_json")]
     tags: Vec<String>,
@@ -235,7 +248,10 @@ fn create_new(cli: &Cli, options: &New) -> Result<(Value, bool), Error> {
         id,
         title: options.title.clone().unwrap_or_default(),
         date,
-        status: options.status.unwrap_or(Status::Proposed),
+        status: options
+            .status
+            .as_deref()
+            .map_or(Ok(Status::Proposed), super::new_status)?,
         tags: options.tags.clone(),
         supersedes: vec![],
         superseded_by: vec![],

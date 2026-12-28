@@ -85,7 +85,7 @@ pub(super) fn format_collection(directory: &Path, check: bool) -> Result<(Value,
     prepared.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<_> = prepared.iter().map(|entry| entry.0.clone()).collect();
     if !check {
-        // An edit made since loading stops the run before the first write.
+        // An edit made since loading or a read-only file stops the run before the first write.
         for (file, path, original, _) in &prepared {
             if !fs::symlink_metadata(path)?.file_type().is_file() {
                 return Err(Error::new("invalid_file", file.clone()));
@@ -93,6 +93,7 @@ pub(super) fn format_collection(directory: &Path, check: bool) -> Result<(Value,
             if fs::read_to_string(path)? != *original {
                 return Err(Error::new("concurrent_edit", file.clone()));
             }
+            super::check_writable(file, path)?;
         }
         for (file, path, original, formatted) in prepared {
             super::replace(&file, &path, &original, &formatted)?;

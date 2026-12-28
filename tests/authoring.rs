@@ -234,6 +234,67 @@ fn new_records_follow_the_umask_and_formatting_keeps_existing_permissions() {
     assert_eq!(mode(&path), 0o664);
 }
 
+/// Create two records that both need formatting and return their paths in file order.
+#[cfg(unix)]
+fn unformatted(root: &Path) -> Vec<std::path::PathBuf> {
+    ["First", "Second"]
+        .map(|title| {
+            let created = success(root, &["new", title], None);
+            let path = root.join(created["path"].as_str().unwrap());
+            let source = fs::read_to_string(&path).unwrap();
+            fs::write(&path, source.replace("title = ", "title=")).unwrap();
+            path
+        })
+        .into()
+}
+
+#[cfg(unix)]
+#[test]
+fn formatting_refuses_read_only_records_before_the_first_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TempDir::new().unwrap();
+    let paths = unformatted(root.path());
+    let read = || -> Vec<_> { paths.iter().map(|path| fs::read(path).unwrap()).collect() };
+    let before = read();
+    fs::set_permissions(&paths[1], fs::Permissions::from_mode(0o444)).unwrap();
+    let output = run(root.path(), &["fmt"], None);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = &response(&output)["error"];
+    let name = paths[1].file_name().unwrap().to_str().unwrap();
+    assert!(error["message"].as_str().unwrap().contains(name), "{error}");
+    assert!(
+        error["hint"].as_str().unwrap().contains("writable"),
+        "{error}"
+    );
+    assert_eq!(read(), before);
+    fs::set_permissions(&paths[1], fs::Permissions::from_mode(0o644)).unwrap();
+    success(root.path(), &["fmt"], None);
+    assert_ne!(read(), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn formatting_keeps_access_control_lists_and_respects_a_rule_against_writing() {
+    let tool = |program: &str, args: &[&str], path: &Path| {
+        let output = Command::new(program).args(args).arg(path).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let root = TempDir::new().unwrap();
+    let paths = unformatted(root.path());
+    let before = fs::read(&paths[0]).unwrap();
+    tool("/bin/chmod", &["+a", "everyone allow read"], &paths[0]);
+    tool("/bin/chmod", &["+a", "everyone deny write"], &paths[1]);
+    let output = run(root.path(), &["fmt"], None);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(fs::read(&paths[0]).unwrap(), before);
+    tool("/bin/chmod", &["-N"], &paths[1]);
+    success(root.path(), &["fmt"], None);
+    assert_ne!(fs::read(&paths[0]).unwrap(), before);
+    let listed = tool("/bin/ls", &["-le"], &paths[0]);
+    assert!(listed.contains("everyone allow read"), "{listed}");
+}
+
 #[test]
 fn formatting_is_idempotent_and_preserves_body_comments_identity_and_permissions() {
     let root = TempDir::new().unwrap();
@@ -506,6 +567,12 @@ fn invalid_creation_input_exits_2_with_a_specific_hint() {
             json!("superseded"),
             "supersedes",
         ),
+        (
+            vec!["--status", "typo"],
+            "status",
+            json!("typo"),
+            "proposed, accepted, rejected or deprecated",
+        ),
     ] {
         let mut command = vec!["new", "Local cache"];
         command.extend(args);
@@ -521,6 +588,10 @@ fn invalid_creation_input_exits_2_with_a_specific_hint() {
         ] {
             let error = invalid_input(&output);
             assert!(error["hint"].as_str().unwrap().contains(hint), "{error}");
+            if field == "status" && !hint.contains("supersedes") {
+                assert!(error["message"].as_str().unwrap().contains("typo"));
+                assert!(!error.to_string().contains("superseded"), "{error}");
+            }
             assert!(!root.path().join("decisions").exists());
         }
     }
@@ -570,6 +641,14 @@ fn creation_only_advertises_the_statuses_it_accepts() {
         usage.contains("proposed|accepted|rejected|deprecated"),
         "{usage}"
     );
+    let script = success(root.path(), &["completions", "fish"], None);
+    let offered = script["script"]
+        .as_str()
+        .unwrap()
+        .split("complete -c")
+        .find(|entry| entry.contains("subcommand new\"") && entry.contains("-l status"))
+        .unwrap();
+    assert!(offered.contains("deprecated") && !offered.contains("superseded"));
     // Filters still offer every status.
     let help = success(root.path(), &["list", "--help"], None);
     assert!(help["help"].as_str().unwrap().contains("superseded]"));
@@ -696,6 +775,23 @@ fn prompt_commands_name_the_selected_directory() {
         ],
         "{text}"
     );
+}
+
+/// `--dir -adr` would be read as a missing value followed by another flag.
+#[test]
+fn prompt_commands_work_for_a_folder_that_starts_with_a_dash() {
+    let root = TempDir::new().unwrap();
+    let output = Command::new(binary())
+        .args(["prompt", "Local cache", "--dir=-old adr"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("vrdx --dir='-old adr' new --from-json decision.json"),
+        "{text}"
+    );
+    assert!(text.contains("vrdx --dir='-old adr' validate"), "{text}");
 }
 
 #[test]

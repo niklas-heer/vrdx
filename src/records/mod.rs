@@ -120,6 +120,13 @@ impl TryFrom<String> for Status {
         })
     }
 }
+/// Read the status of a new record. `validate_new` explains why superseded is not possible.
+fn new_status(value: &str) -> Result<Status, Error> {
+    Status::try_from(value.to_owned()).map_err(|_| {
+        Error::new("invalid_input", format!("Unknown status: {value}"))
+            .with_hint("Use proposed, accepted, rejected or deprecated.")
+    })
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -896,19 +903,56 @@ fn publish(path: &Path, content: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether a file may be changed in place. Replacing it by renaming would ignore its read-only
+/// mode or an access control list that denies writing.
+fn writable(path: &Path) -> std::io::Result<bool> {
+    if fs::metadata(path)?.permissions().readonly() {
+        return Ok(false);
+    }
+    match fs::OpenOptions::new().write(true).open(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn check_writable(name: &str, path: &Path) -> Result<(), Error> {
+    if writable(path)? {
+        Ok(())
+    } else {
+        Err(Error::new("io", format!("{name}: is read-only"))
+            .with_hint("Make the file writable, then run the command again."))
+    }
+}
+
 /// Atomically replace a file that still has its `original` content, keeping its permissions.
 fn replace(name: &str, path: &Path, original: &str, content: &str) -> Result<(), Error> {
-    let permissions = fs::symlink_metadata(path)?.permissions();
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(path))?;
-    temp.write_all(content.as_bytes())?;
-    temp.as_file().set_permissions(permissions)?;
-    temp.as_file().sync_all()?;
-    if !fs::symlink_metadata(path)?.file_type().is_file() || fs::read_to_string(path)? != original {
-        return Err(Error::new("concurrent_edit", name));
+    check_writable(name, path)?;
+    let folder = path.parent().unwrap_or(path);
+    let (mut file, temporary) = tempfile::NamedTempFile::new_in(folder)?.into_parts();
+    let result = (|| {
+        // Copying keeps the mode, and on macOS also the access control list, extended
+        // attributes and group. The copied content is replaced through the open file.
+        fs::copy(path, &temporary)?;
+        file.set_len(0)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        if !fs::symlink_metadata(path)?.file_type().is_file()
+            || fs::read_to_string(path)? != original
+        {
+            return Err(Error::new("concurrent_edit", name));
+        }
+        fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_ok() {
+        // The file now has its final name.
+        let _ = temporary.keep();
+    } else if let Ok(plain) = tempfile::NamedTempFile::new_in(folder) {
+        // A copied rule against deleting would also protect the temporary file.
+        let _ = fs::copy(plain.path(), &temporary);
     }
-    temp.persist(path)
-        .map_err(|error| Error::new("io", error.to_string()))?;
-    Ok(())
+    result
 }
 
 fn source(metadata: &Metadata, body: &str) -> Result<String, Error> {

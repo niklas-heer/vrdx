@@ -6,7 +6,13 @@
 )]
 
 use serde_json::Value;
-use std::{collections::BTreeMap, ffi::OsString, fs, path::Path, process::Command};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
 use tempfile::TempDir;
 
 const SKILL: &str = ".agents/skills/vrdx/SKILL.md";
@@ -416,6 +422,117 @@ fn updates_keep_permissions_and_new_files_follow_the_umask() {
     assert!(error["message"].as_str().unwrap().contains("read-only"));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn updates_keep_access_control_lists_and_extended_attributes() {
+    let tool = |program: &str, args: &[&str], path: &Path| {
+        let output = Command::new(program).args(args).arg(path).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let rules = |path: &Path| -> Vec<String> {
+        tool("/bin/ls", &["-le"], path)
+            .lines()
+            .skip(1)
+            .map(str::to_owned)
+            .collect()
+    };
+    let root = TempDir::new().unwrap();
+    let agents = root.path().join("AGENTS.md");
+    write(root.path(), "AGENTS.md", "# Project\n");
+    tool("/bin/chmod", &["+a", "everyone allow read,write"], &agents);
+    tool(
+        "/usr/bin/xattr",
+        &["-w", "io.nheer.vrdx-test", "kept"],
+        &agents,
+    );
+    let before = rules(&agents);
+    assert_eq!(before.len(), 1, "{before:?}");
+    init(root.path(), &[]);
+    assert!(read(root.path(), "AGENTS.md").contains(START));
+    assert_eq!(rules(&agents), before);
+    let attribute = tool("/usr/bin/xattr", &["-p", "io.nheer.vrdx-test"], &agents);
+    assert_eq!(attribute, "kept\n");
+
+    // A rule against writing stops init before its first write.
+    let root = TempDir::new().unwrap();
+    let agents = root.path().join("AGENTS.md");
+    write(root.path(), "AGENTS.md", "# Project\n");
+    tool("/bin/chmod", &["+a", "everyone deny write"], &agents);
+    let error = refused(root.path(), &[], 3);
+    assert!(
+        error["message"].as_str().unwrap().starts_with("AGENTS.md"),
+        "{error}"
+    );
+    assert_eq!(rules(&agents).len(), 1);
+
+    // A rule against deleting also stops the replacement, and leaves no temporary file.
+    let root = TempDir::new().unwrap();
+    init(root.path(), &[]);
+    let agents = root.path().join("AGENTS.md");
+    tool("/bin/chmod", &["+a", "everyone deny delete"], &agents);
+    let error = refused(root.path(), &["--dir", "docs/decisions"], 1);
+    assert!(
+        error["message"].as_str().unwrap().starts_with("AGENTS.md"),
+        "{error}"
+    );
+    assert_eq!(rules(&agents).len(), 1);
+    tool("/bin/chmod", &["-N"], &agents);
+}
+
+#[cfg(unix)]
+#[test]
+fn folders_that_do_not_accept_files_are_found_before_the_first_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (folder, blocked) in [
+        (".claude", LINK),
+        (".agents/skills/vrdx/references", ONBOARDING),
+        ("", "AGENTS.md"),
+    ] {
+        let root = TempDir::new().unwrap();
+        init(root.path(), &[]);
+        fs::remove_file(root.path().join(blocked)).unwrap();
+        // SKILL.md comes first, so a late failure would leave it behind.
+        fs::remove_file(root.path().join(SKILL)).unwrap();
+        if blocked == LINK {
+            fs::remove_dir(root.path().join(".claude/skills")).unwrap();
+        }
+        let locked = root.path().join(folder);
+        mode(&locked, 0o555);
+        for args in [&[][..], &["--dry-run"]] {
+            let error = refused(root.path(), args, 3);
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains(blocked), "{message}");
+            assert!(message.contains("not writable"), "{message}");
+            assert!(message.starts_with(folder), "{message}");
+            assert!(
+                error["hint"].as_str().unwrap().contains("vrdx init again"),
+                "{error}"
+            );
+        }
+        mode(&locked, 0o755);
+        init(root.path(), &[]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_committed_claude_link_works_before_the_skill_exists() {
+    let root = TempDir::new().unwrap();
+    let link = root.path().join(LINK);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("../../.agents/skills/vrdx", &link).unwrap();
+    let data = init(root.path(), &[]);
+    assert!(statuses(&data).contains(&(LINK.to_owned(), "unchanged".to_owned())));
+    assert_eq!(
+        read(root.path(), &format!("{LINK}/SKILL.md")),
+        BUNDLED_SKILL
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_folders_that_leave_the_project_are_refused() {
@@ -495,7 +612,20 @@ fn unrelated_files_in_the_skill_folders_are_never_overwritten() {
         format!("{LINK}/SKILL.md"),
         format!("{LINK}/references/onboarding.md"),
     ] {
-        for content in [unrelated, "", "# Onboarding new colleagues\n"] {
+        for content in [
+            unrelated,
+            "",
+            "# Onboarding new colleagues\n",
+            // The key is only text in a block scalar.
+            "---\nname: mine\ndescription: |\n  vrdx-skill: \"1\"\n---\n\nMine.\n",
+            "---\nname: mine\nmetadata:\n  note: |\n    vrdx-skill: \"1\"\n---\n\nMine.\n",
+            "---\nname: mine\ndescription: |\n  metadata:\n    vrdx-skill: \"1\"\n---\n\nMine.\n",
+            // The front matter never ends.
+            "---\nname: mine\nmetadata:\n  vrdx-skill: \"1\"\n\nMine.\n",
+            // The released title alone does not prove anything.
+            "# Onboarding existing decisions\n\nHow our team moved to vrdx.\n",
+            "# Notes\n\n<!-- vrdx:onboarding -->\n",
+        ] {
             let root = TempDir::new().unwrap();
             write(root.path(), &path, content);
             let error = refused(root.path(), &[], 3);
@@ -521,6 +651,10 @@ fn released_and_locally_edited_skill_files_are_upgraded() {
         (
             format!("{BUNDLED_SKILL}\nLocal note.\n"),
             format!("{BUNDLED_ONBOARDING}\nLocal note.\n"),
+        ),
+        (
+            RELEASED_SKILL.replace("metadata:\n", "metadata:\n  # Ours\n  owner: Kim\n\n"),
+            format!("\u{feff}{BUNDLED_ONBOARDING}"),
         ),
     ] {
         let root = TempDir::new().unwrap();
@@ -564,6 +698,8 @@ fn markers_in_prose_and_code_blocks_are_not_the_managed_block() {
         format!("~~~~\n```\n~~~\n{START}\nkeep\n{END}\n~~~~\n"),
         format!("- ```\n  {START}\n  keep\n  {END}\n  ```\n"),
         format!("> ```\n> {START}\n\nAfter the quote.\n"),
+        format!("~~~md\n    ~~~\n{START}\nkeep\n{END}\n~~~\n"),
+        format!("```md\n``` not a closing line\n{START}\nkeep\n{END}\n```\n"),
     ];
     for example in examples {
         let root = TempDir::new().unwrap();
@@ -594,17 +730,86 @@ fn ambiguous_markers_are_refused() {
         format!("{START}\n```\n{END}\n```\n"),
         format!("text {START}\nkeep\n{END}\n"),
         format!("    {START}\n    keep\n    {END}\n"),
+        format!(" {START}\n KEEP\n {END}\n"),
+        format!("   {START}\nKEEP\n   {END}\n"),
+        format!("{START}\nkeep\n {END}\n"),
+        format!("- item\n\n  {START}\n  keep\n  {END}\n"),
+        format!("<pre>\n{START}\nkeep\n{END}\n</pre>\n"),
+        format!("<div>\n{START}\nkeep\n{END}\n</div>\n"),
+        "Text\n\n<!-- never closed\n".to_owned(),
         format!("```\nnever closed\n{START}\nkeep\n{END}\n"),
         "```\nnever closed\n".to_owned(),
     ] {
         let root = TempDir::new().unwrap();
         write(root.path(), "AGENTS.md", &agents);
-        let error = refused(root.path(), &[], 3);
-        assert_eq!(error["code"], "conflict", "{agents}");
-        assert!(
-            error["hint"].as_str().unwrap().contains("vrdx:start"),
-            "{error}"
+        // Naming the folder must not make vrdx less careful.
+        for args in [&[][..], &["--dir", "decisions"]] {
+            let error = refused(root.path(), args, 3);
+            assert_eq!(error["code"], "conflict", "{agents}");
+            assert!(
+                error["hint"].as_str().unwrap().contains("vrdx:start"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_byte_order_mark_is_kept_and_does_not_hide_a_fence_or_the_block() {
+    let example = format!("\u{feff}```md\n{START}\nkeep\n{END}\n```\n");
+    let root = TempDir::new().unwrap();
+    write(root.path(), "AGENTS.md", &example);
+    init(root.path(), &["--dir", "decisions"]);
+    let agents = read(root.path(), "AGENTS.md");
+    assert!(
+        agents.starts_with(&format!("{example}\n{START}\n")),
+        "{agents:?}"
+    );
+
+    let fresh = TempDir::new().unwrap();
+    init(fresh.path(), &[]);
+    let block = read(fresh.path(), "AGENTS.md");
+    let current = format!("\u{feff}{block}\nTail.\n");
+    let stale = current.replace("Consequential", "Stale");
+    write(root.path(), "AGENTS.md", &stale);
+    init(root.path(), &[]);
+    assert_eq!(read(root.path(), "AGENTS.md"), current);
+}
+
+/// The blocks written by 0.4.0 to 0.4.4 are replaced, also after small local edits.
+#[test]
+fn released_blocks_are_updated_in_place() {
+    for (folder, scope) in [
+        ("decisions", ""),
+        (
+            "docs/decisions",
+            " Pass `--dir docs/decisions` to every vrdx command.",
+        ),
+    ] {
+        let released = format!(
+            "{START}\n## Decisions\n\nConsequential engineering decisions live in `{folder}/` as vrdx records.{scope} \
+Before a choice with lasting consequences, run `vrdx context \"<question>\" --json`. \
+After the user agrees, record it with `vrdx new --from-json - --json` as described by `vrdx guide --json`. \
+The full workflow is in `.agents/skills/vrdx/SKILL.md`.\n{END}\n"
         );
+        for block in [
+            released.clone(),
+            released.replace("Before a choice", "Ask Kim first. Before a choice"),
+            released.replace(&format!("\n{END}"), &format!("\n\n- A note.\n\n{END}")),
+        ] {
+            let root = TempDir::new().unwrap();
+            let (before, after) = ("# Project\n\nRules.\n\n", "\n## After\n\nTail.\n");
+            write(root.path(), "AGENTS.md", &format!("{before}{block}{after}"));
+            let data = init(root.path(), &[]);
+            assert_eq!(data["collection"], folder);
+            let updated = format!("{}{END}\n", agents_block(root.path()));
+            assert!(updated.contains("The JSON input"), "{updated}");
+            assert!(!updated.contains("Kim") && !updated.contains("A note"));
+            assert_eq!(
+                read(root.path(), "AGENTS.md"),
+                format!("{before}{updated}{after}")
+            );
+        }
     }
 }
 
@@ -648,6 +853,14 @@ fn a_collection_that_would_contain_managed_markdown_is_refused() {
         ".agents/skills/vrdx",
         ".agents/skills/vrdx/references",
         LINK,
+        ".claude/skills/vrdx/references",
+        "AGENTS.md",
+        "AGENTS.md/records",
+        ".agents/skills/vrdx/SKILL.md",
+        // The same places on file systems that ignore case.
+        "agents.md",
+        ".Agents/skills/VRDX",
+        ".Claude/Skills/vrdx/References",
     ] {
         let error = refused(root.path(), &["--dir", folder], 2);
         assert_eq!(error["code"], "usage", "{folder}");
@@ -658,6 +871,35 @@ fn a_collection_that_would_contain_managed_markdown_is_refused() {
                 .contains("--dir docs/decisions"),
             "{error}"
         );
+    }
+}
+
+#[test]
+fn a_collection_path_that_is_not_a_folder_is_refused() {
+    let root = TempDir::new().unwrap();
+    write(root.path(), "notes.txt", "mine\n");
+    for folder in ["notes.txt", "notes.txt/decisions"] {
+        let error = refused(root.path(), &["--dir", folder], 3);
+        assert_eq!(error["code"], "conflict");
+        assert!(
+            error["message"].as_str().unwrap().contains("notes.txt"),
+            "{error}"
+        );
+    }
+}
+
+/// The command in the block must work when an agent copies it.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_starts_with_a_dash_gets_a_command_that_works() {
+    for (folder, flag) in [("-adr", "--dir=-adr"), ("-old adr", "--dir='-old adr'")] {
+        let root = TempDir::new().unwrap();
+        init(root.path(), &[&format!("--dir={folder}")]);
+        let block = agents_block(root.path());
+        assert!(block.contains(&format!("Pass `{flag}` to")), "{block}");
+        shell(root.path(), &format!("vrdx {flag} new Test --json"));
+        assert!(root.path().join(folder).is_dir());
+        assert_eq!(init(root.path(), &[])["collection"], folder);
     }
 }
 
@@ -710,9 +952,9 @@ fn documented(document: &str, needle: &str) -> String {
         })
 }
 
-/// Run a documented shell block with `vrdx` on PATH and return each JSON reply.
+/// Run a documented shell block with `vrdx` on PATH.
 #[cfg(unix)]
-fn shell(root: &Path, script: &str) -> Vec<Value> {
+fn attempt(root: &Path, script: &str) -> Output {
     let bin = TempDir::new().unwrap();
     std::os::unix::fs::symlink(binary(), bin.path().join("vrdx")).unwrap();
     let path = format!(
@@ -720,12 +962,18 @@ fn shell(root: &Path, script: &str) -> Vec<Value> {
         bin.path().display(),
         std::env::var("PATH").unwrap()
     );
-    let output = Command::new("sh")
-        .args(["-ec", script])
+    Command::new("sh")
+        .args(["-c", script])
         .env("PATH", path)
         .current_dir(root)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+/// Run a documented shell block that must succeed and return each JSON reply.
+#[cfg(unix)]
+fn shell(root: &Path, script: &str) -> Vec<Value> {
+    let output = attempt(root, &format!("set -e\n{script}"));
     assert!(output.status.success(), "{script}\n{output:?}");
     String::from_utf8(output.stdout)
         .unwrap()
@@ -816,7 +1064,7 @@ fn onboarding_steps_import_a_legacy_folder() {
         let staging = root.path().join("decisions-import");
         edit(&staging.join(old_file), "superseded", None);
         edit(
-            &staging.join(new_file),
+            &staging.join(&new_file),
             "accepted",
             Some(("supersedes", &old_id)),
         );
@@ -832,10 +1080,29 @@ fn onboarding_steps_import_a_legacy_folder() {
             fs::create_dir_all(root.path().join("docs")).unwrap();
             fs::rename(root.path().join(folder), root.path().join(originals)).unwrap();
         }
-        let switched = shell(root.path(), &documented(BUNDLED_ONBOARDING, "rmdir"));
+        // A record that was already in the collection has the name of an imported one.
+        let switch = documented(BUNDLED_ONBOARDING, "rmdir");
+        let (_, existing) = run(root.path(), &["new", "Already here"]);
+        let existing = root.path().join(existing["data"]["path"].as_str().unwrap());
+        let taken = root.path().join("decisions").join(&new_file);
+        fs::rename(existing, &taken).unwrap();
+        let before = snapshot(root.path());
+        for strict in ["", "set -e\n"] {
+            let output = attempt(root.path(), &format!("{strict}{switch}"));
+            assert!(!output.status.success(), "{output:?}");
+            let message = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                message.contains(&format!("decisions/{new_file}")),
+                "{message}"
+            );
+            assert_eq!(snapshot(root.path()), before);
+        }
+        fs::rename(staging.join(&new_file), staging.join("renamed.md")).unwrap();
+        let switched = shell(root.path(), &switch);
         assert_eq!(switched.last().unwrap()["data"]["valid"], true);
-        assert_eq!(switched.last().unwrap()["data"]["records"], 2);
+        assert_eq!(switched.last().unwrap()["data"]["records"], 3);
         assert!(!staging.exists());
+        assert!(fs::read_to_string(taken).unwrap().contains("Already here"));
 
         let (_, chain) = run(root.path(), &["chain", &old_id]);
         assert_eq!(chain["data"]["chain"][0]["status"], "superseded");
@@ -858,6 +1125,8 @@ fn skill_steps_replace_a_decision_and_suggest_a_change() {
     ] {
         assert!(BUNDLED_SKILL.contains(line), "{line}");
     }
+    assert!(BUNDLED_SKILL.contains("Report the ID, status and `path` from the reply."));
+    assert!(!BUNDLED_SKILL.contains("decisions/<file>"));
     let root = TempDir::new().unwrap();
     let new = documented(BUNDLED_SKILL, "new --from-json");
     let accepted = |title: &str| serde_json::json!({"title":title,"status":"accepted"});

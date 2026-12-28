@@ -1,3 +1,4 @@
+<!-- vrdx:onboarding -->
 # Onboarding existing decisions
 
 Use this once when a project adopts vrdx and already has ADRs, a decision log or
@@ -39,15 +40,30 @@ recognises; look for the rest. The goal is one record per past decision.
    ```
 
 5. Only now switch folders. If the user chose to move old files out of the final
-   folder, run that `git mv` first.
+   folder, run that `git mv` first. Run this block as a whole:
 
    ```sh
    mkdir -p decisions
-   mv decisions-import/*.md decisions/
-   rmdir decisions-import
-   vrdx init --dir decisions
-   vrdx --dir decisions validate --json
+   total=$(find decisions/ decisions-import -name '*.md' | wc -l)
+   taken=$(for file in decisions-import/*.md; do
+     name="decisions/${file##*/}"
+     if [ -e "$name" ] || [ -L "$name" ]; then echo "$name"; fi
+   done)
+   if [ -n "$taken" ]; then
+     echo "Nothing was moved. These files already exist: $taken" >&2
+     false
+   else
+     mv -n decisions-import/*.md decisions/ &&
+     rmdir decisions-import &&
+     [ "$(find decisions/ -name '*.md' | wc -l)" -eq "$total" ] &&
+     vrdx init --dir decisions &&
+     vrdx --dir decisions validate --json
+   fi
    ```
+
+   If it names existing files, give those files in `decisions-import` another name
+   and run it again. The ID is in the header, so renaming is safe. If it fails later,
+   stop and compare both folders. Never overwrite a record.
 
 6. Keep the original files unless the user asks to remove them. Report the
    imported count, skipped sources with reasons, and unknown dates or statuses.

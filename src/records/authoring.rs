@@ -22,7 +22,7 @@ struct Input {
     #[serde(default, deserialize_with = "present")]
     date: Option<String>,
     #[serde(default, deserialize_with = "present")]
-    status: Option<Status>,
+    status: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
 }
@@ -58,15 +58,22 @@ pub(super) fn input_contract() -> Value {
     })
 }
 
+/// The flag that selects `directory`, quoted for a shell.
+///
+/// A name that starts with a dash needs the `=` form, or it would be read as another flag.
+pub(super) fn dir_flag(directory: &str) -> Result<String, Error> {
+    let quoted = shlex::try_quote(directory)
+        .map_err(|error| Error::new("usage", format!("--dir cannot be quoted: {error}")))?;
+    let separator = if directory.starts_with('-') { '=' } else { ' ' };
+    Ok(format!("--dir{separator}{quoted}"))
+}
+
 /// `vrdx`, with the flag that selects `directory` unless it is the default.
 fn command(directory: &Path) -> Result<String, Error> {
     if directory == Path::new(super::cli::DEFAULT_DIR) {
         return Ok("vrdx".into());
     }
-    let directory = directory.to_string_lossy();
-    let quoted = shlex::try_quote(&directory)
-        .map_err(|error| Error::new("usage", format!("--dir cannot be quoted: {error}")))?;
-    Ok(format!("vrdx --dir {quoted}"))
+    Ok(format!("vrdx {}", dir_flag(&directory.to_string_lossy())?))
 }
 
 pub(super) fn prompt(title: &str, directory: &Path) -> Result<Value, Error> {
@@ -157,7 +164,10 @@ pub(super) fn from_json(directory: &Path, path: &Path) -> Result<Decision, Error
         date: input
             .date
             .unwrap_or_else(|| jiff::Timestamp::now().strftime("%Y-%m-%d").to_string()),
-        status: input.status.unwrap_or(Status::Proposed),
+        status: input
+            .status
+            .as_deref()
+            .map_or(Ok(Status::Proposed), super::new_status)?,
         tags: input.tags,
         supersedes: vec![],
         superseded_by: vec![],

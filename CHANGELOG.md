@@ -17,7 +17,8 @@ What changed in each vrdx release, written for people who use it. Versions follo
 
 ### Changed
 
-- Invalid input for a new record always exits with code 2 and `invalid_input`, and the hint says what to correct. Before, an invalid date or a repeated tag exited with code 1.
+- `score` in the JSON output of `vrdx context` and `vrdx suggest` can now be a decimal number, such as `0.75`. Before, it was always an integer. Check this if your script reads it.
+- Invalid input for a new record always exits with code 2 and `invalid_input`, and the hint says what to correct. Before, an invalid date or a repeated tag exited with code 1, and an unknown status was reported as `usage`.
 - `vrdx new` offers only the statuses it accepts. A new record cannot start as superseded.
 - `vrdx new` prints the path including the collection folder, so you can open it directly.
 - Large collections are faster. With 5,000 records, `suggest` takes less than half the time, `fmt --check` a little over half, and a `context` with many results about a seventh.
@@ -25,6 +26,8 @@ What changed in each vrdx release, written for people who use it. Versions follo
 - The dashboard stays quick with thousands of records. It shows about 150 decisions first, then more when you ask.
 - Every selection and opened record in the dashboard has its own address, so Back and Forward work step by step.
 - `vrdx init` keeps the collection folder you chose earlier when you run it again without `--dir`.
+- `vrdx init` refuses a collection folder that it needs for its own files, and a path that is not a folder.
+- `vrdx fmt` no longer replaces read-only files. It names the file and changes nothing.
 
 ### Fixed
 
@@ -38,8 +41,11 @@ What changed in each vrdx release, written for people who use it. Versions follo
 - The dashboard displays tables, nested lists, task lists and links between records correctly. Raw HTML stays visible as text.
 - A changed file no longer moves your scroll position or keyboard focus in the dashboard.
 - The dashboard says so when its server has stopped, when a record is missing and when a file could not be read.
-- `vrdx init` changes only its own block in `AGENTS.md`. Before, marker text in a code example or a sentence could make it overwrite your own text.
+- `vrdx init` changes only its own block in `AGENTS.md`. Before, marker text in a code example or a sentence could make it overwrite your own text. If it is not sure, it stops and changes nothing.
 - `vrdx init` never replaces a skill file it did not write, never writes outside the project, and leaves existing files complete if a write fails.
+- `vrdx init` checks that it can write to every folder before it changes anything. Before, a read-only file or folder could leave the setup half done.
+- On macOS, `vrdx fmt` keeps the access control list and extended attributes of your files.
+- The command that `vrdx init` writes for agents works for a folder that starts with a dash.
 - The bundled agent skill explains how to replace a decision and how to import superseded ADRs, so the collection is valid afterwards.
 
 ## 0.4.4 - 2026-12-27

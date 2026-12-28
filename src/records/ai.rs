@@ -177,7 +177,8 @@ fn words(text: &str) -> impl Iterator<Item = Cow<'_, str>> {
 
 /// Fold simple English endings: plural -s and -es, then one of -ing, -ed or a final -e.
 ///
-/// At least four letters remain, so "string", "bus" and "need" keep their form. The
+/// At least four letters remain, so "string", "bus" and "need" keep their form. Words in
+/// -eed also keep it, because "proceed" is not a past form; so "agreed" misses "agree". The
 /// result is only a key to compare: "cache", "caches", "cached" and "caching" share "cach".
 fn fold(word: &str) -> &str {
     let cut =
@@ -631,7 +632,7 @@ mod tests {
             }
         }
         for word in [
-            "string", "bus", "process", "need", "used", "analysis", "größe",
+            "string", "bus", "process", "need", "used", "analysis", "größe", "agreed",
         ] {
             assert_eq!(fold(word), word);
         }

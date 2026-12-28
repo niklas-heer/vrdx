@@ -53,9 +53,8 @@ fixes, progress notes and choices that are already recorded.
    `vrdx guide --json` (long) only for a field not shown here or an unclear error.
 2. If the choice replaces an earlier record, follow the next section.
 3. Run `vrdx validate --json` and repair any finding using its hint.
-4. Report the ID, status and path. `file` in the reply is relative to the
-   collection folder, so report `decisions/<file>`. Commit the record with the
-   change it explains.
+4. Report the ID, status and `path` from the reply. `path` includes the collection
+   folder; `file` does not. Commit the record with the change it explains.
 
 Do not invent reasons, dates or approval. Keep credentials and private data out.
 

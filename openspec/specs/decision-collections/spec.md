@@ -35,7 +35,7 @@ The CLI SHALL provide create, show, list, search, filters, relationships, chain,
 - **THEN** the CLI SHALL print a completion script without requiring a collection
 
 ### Requirement: AI context from source evidence
-AI context SHALL identify current applicability, historical status, rationale, trade-offs, tags and replacement relationships. Question relevance SHALL use documented deterministic scoring; excerpts and selection limits SHALL be explicit. Only a full ID or a leading prefix of at least 6 characters SHALL score as an ID match. A term without an exact match in a record SHALL match simple English word forms (plural -s/-es, -ed, -ing, final -e, keeping at least 4 letters) word by word, and SHALL score below any exact match of that term.
+AI context SHALL identify current applicability, historical status, rationale, trade-offs, tags and replacement relationships. Question relevance SHALL use documented deterministic scoring; excerpts and selection limits SHALL be explicit. Only a full ID or a leading prefix of at least 6 characters SHALL score as an ID match. A term without an exact match in a record SHALL match simple English word forms (plural -s/-es, -ed, -ing, final -e, keeping at least 4 letters; words ending in -eed keep their form) word by word, and SHALL score below any exact match of that term.
 
 #### Scenario: Relevant historical decision
 - **WHEN** a question matches a superseded decision
@@ -141,16 +141,24 @@ Creation SHALL accept only the statuses proposed, accepted, rejected and depreca
 - **THEN** the CLI SHALL retain the staged draft, report its recovery path and leave the collection unchanged
 - **AND** the retained draft SHALL NOT count as a record, even when the temporary directory is the collection
 
+#### Scenario: Unknown status
+- **WHEN** a caller asks for a new record with a status that does not exist, with `--status` or in JSON
+- **THEN** creation SHALL fail with `invalid_input`, exit 2 and offer only the four creation statuses
+
 #### Scenario: Superseded creation
 - **WHEN** a caller asks for a new record with status superseded
 - **THEN** creation SHALL fail with `invalid_input`, write nothing and explain how to record a replacement
 
 ### Requirement: Conservative explicit formatting
-The CLI SHALL offer fmt and fmt --check for deterministic metadata ordering and spacing. Formatting SHALL preserve comments, record identity, lifecycle, relationships and Markdown body bytes. Check-only mode SHALL perform no writes and report files needing formatting with a nonzero exit status. A second formatting pass SHALL make no changes. Invalid collections SHALL be rejected before writes; replacement SHALL be atomic per file and preserve permissions. No multi-file transaction is promised.
+The CLI SHALL offer fmt and fmt --check for deterministic metadata ordering and spacing. Formatting SHALL preserve comments, record identity, lifecycle, relationships and Markdown body bytes. Check-only mode SHALL perform no writes and report files needing formatting with a nonzero exit status. A second formatting pass SHALL make no changes. Invalid collections SHALL be rejected before writes; replacement SHALL be atomic per file and preserve the file mode and, on macOS, access control lists and extended attributes. A record that is read-only or whose access rules deny writing SHALL stop the command before the first write. No multi-file transaction is promised.
 
 #### Scenario: Format and check
 - **WHEN** a valid record with irregular metadata spacing is formatted
 - **THEN** its Markdown body and metadata values SHALL remain unchanged and a subsequent check SHALL pass
+
+#### Scenario: Read-only record
+- **WHEN** one of several records that need formatting is read-only
+- **THEN** `fmt` SHALL name it, exit 1 and change no record
 
 ### Requirement: Actionable diagnostics
 Validation SHALL report deterministic findings with the affected file, stable code, explanation and repair hint in both human and JSON output. Errors SHALL give enough context to choose the next action without exposing source bodies as instructions. Validation SHALL not infer decision acceptance, require verbose prose or mutate records. It SHALL return a separate `warnings` array for records that still contain template text, without changing validity or the exit code.
@@ -174,15 +182,27 @@ preserve all content outside the managed block, and abort without writing when a
 managed path conflicts with an unrelated file.
 
 `init` SHALL check every managed path before its first write. It SHALL replace
-only files vrdx wrote: a `SKILL.md` whose front matter has the `vrdx-skill` key
-and an `onboarding.md` that starts with the released title, including locally
-edited copies. It SHALL refuse parent folders that resolve outside the project,
-and links that would not lead to the installed skill. It SHALL replace files
-atomically with their permissions kept, and refuse when a file changed since it
-was read. Conflicts SHALL use the `conflict` code, exit with 3 and explain how
-to clear the path. Without an explicit `--dir`, `init` SHALL keep the collection
-folder an existing block names and say so. It SHALL refuse a collection folder
-that would contain a managed Markdown file.
+only files vrdx wrote, including locally edited copies: a `SKILL.md` whose closed
+front matter has a `vrdx-skill` key below `metadata`, and an `onboarding.md` that
+starts with the `<!-- vrdx:onboarding -->` line or with the title and opening
+words of the guide in 0.4.0 to 0.4.4. When it is unsure whether content belongs
+to the user, it SHALL report a conflict and change nothing.
+
+`init` SHALL refuse parent folders that resolve outside the project, and links
+that would not lead to the installed skill. A correct Claude link whose target
+does not exist yet SHALL be accepted. It SHALL replace files atomically with the
+same metadata kept as for `fmt`, and refuse when a file is read-only or changed
+since it was read. It SHALL refuse a folder that does not accept new files before
+the first write; a dry run SHALL check at least the permission bits. If a write
+still fails, the error SHALL name the path and say that running `init` again
+continues. Conflicts SHALL use the `conflict` code, exit with 3 and explain how
+to clear the path.
+
+Without an explicit `--dir`, `init` SHALL keep the collection folder an existing
+block names and say so. It SHALL refuse a collection path that is not a folder,
+and one that is or would contain a managed Markdown file in the finished layout,
+ignoring letter case. Commands it writes SHALL work when copied, also for a
+folder that starts with a dash.
 
 It SHALL report recognised existing ADR directories and a collection directory whose Markdown is not vrdx records as onboarding hints without modifying them, and the installed skill SHALL describe how to import such sources as a baseline without inventing dates, statuses or reasons.
 
@@ -199,11 +219,16 @@ It SHALL report recognised existing ADR directories and a collection directory w
 #### Scenario: Markers in code or prose
 - **WHEN** marker text appears inside a line of prose or in a fenced code block
 - **THEN** `init` SHALL NOT treat it as the managed block
-- **AND** unmatched, repeated or indented marker lines SHALL be a conflict before any write
+- **AND** unmatched, repeated or indented marker lines, markers inside other HTML, and a code block or HTML that is never closed SHALL be a conflict before any write
+- **AND** a byte order mark SHALL be kept and SHALL NOT change what counts as code
 
 #### Scenario: Failed write
 - **WHEN** replacing an existing file fails, for example because the disk is full
 - **THEN** the existing file SHALL keep its complete previous content
+
+#### Scenario: Folder without write access
+- **WHEN** `.claude` is read-only and the Claude link is missing
+- **THEN** `init` and `init --dry-run` SHALL report a conflict that names `.claude` and SHALL write nothing
 
 #### Scenario: Unrelated file or folder in the way
 - **WHEN** a skill path holds a file vrdx did not write, or a parent folder is a symlink leading outside the project
@@ -221,6 +246,7 @@ It SHALL report recognised existing ADR directories and a collection directory w
 #### Scenario: Skill steps are executable
 - **WHEN** an agent follows the bundled steps to replace a decision or import a legacy ADR folder with a superseded record
 - **THEN** the collection SHALL be valid at the end and the original ADR files SHALL be unchanged
+- **AND** an imported record with the name of an existing one SHALL stop the import before any file moves
 
 #### Scenario: Existing ADR folder
 - **WHEN** `init` runs in a project with `docs/adr` or Markdown in the collection directory that is not a vrdx record

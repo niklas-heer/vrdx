@@ -56,17 +56,13 @@ fn ranked<'a>(data: &'a Value, records: &'a [Value]) -> Vec<&'a Value> {
     };
     let mut remaining: BTreeMap<_, _> = records
         .iter()
-        .enumerate()
-        .map(|(position, record)| (text(record, "id"), (position, record)))
+        .map(|record| (text(record, "id"), record))
         .collect();
     let mut ordered: Vec<_> = matches
         .iter()
         .filter_map(|entry| remaining.remove(&text(entry, "id")))
-        .map(|(_, record)| record)
         .collect();
-    let mut rest: Vec<_> = remaining.into_values().collect();
-    rest.sort_by_key(|(position, _)| *position);
-    ordered.extend(rest.into_iter().map(|(_, record)| record));
+    ordered.extend(remaining.into_values());
     ordered
 }
 

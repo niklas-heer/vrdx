@@ -3,8 +3,10 @@
 //! Every path is checked before the first write, so a conflict leaves the project as it was.
 
 use super::{Error, Graph};
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs, io,
     ops::Range,
     path::{Component, Path, PathBuf},
@@ -12,7 +14,15 @@ use std::{
 
 const SKILL: &str = include_str!("../../.agents/skills/vrdx/SKILL.md");
 const ONBOARDING: &str = include_str!("../../.agents/skills/vrdx/references/onboarding.md");
-const ONBOARDING_TITLE: &str = "# Onboarding existing decisions";
+/// The first line of the bundled onboarding guide.
+const ONBOARDING_MARKER: &str = "<!-- vrdx:onboarding -->";
+/// How the guide starts in 0.4.0 to 0.4.4, which has no marker.
+const RELEASED_ONBOARDING: [&str; 3] = [
+    "# Onboarding existing decisions",
+    "",
+    "Use this once when a project adopts vrdx and already has",
+];
+const BYTE_ORDER_MARK: char = '\u{feff}';
 const SKILL_DIR: &str = ".agents/skills/vrdx";
 const CLAUDE_LINK: &str = ".claude/skills/vrdx";
 const LINK_TARGET: &str = "../../.agents/skills/vrdx";
@@ -31,6 +41,9 @@ const CANDIDATES: [&str; 6] = [
 const PATH_HINT: &str =
     "Move or rename the file, folder or symlink in the way, then run vrdx init again.";
 const BLOCK_HINT: &str = "Keep one <!-- vrdx:start --> line followed by one <!-- vrdx:end --> line in AGENTS.md, unindented and outside code blocks, or remove both. Then run vrdx init again.";
+const UNCLOSED_HINT: &str = "Close the code block or HTML in AGENTS.md. Keep <!-- vrdx:start --> and <!-- vrdx:end --> outside it. Then run vrdx init again.";
+const WRITABLE_HINT: &str = "Make it writable, then run vrdx init again.";
+const CONTINUE_HINT: &str = "Some files may already be written. Fix the cause, then run vrdx init again; it continues with the rest.";
 const FOLDER_HINT: &str =
     "Run vrdx init again and name the folder that holds the decision records with --dir.";
 const SEPARATE_HINT: &str =
@@ -51,6 +64,13 @@ struct Step {
 fn conflict(path: &str, reason: &str, hint: &'static str) -> Error {
     let mut error = Error::new("conflict", format!("{path}: {reason}"));
     error.hint = hint;
+    error
+}
+
+/// Name the path an unexpected I/O error belongs to.
+fn failed(path: &str, error: io::Error) -> Error {
+    let mut error = Error::from(error);
+    error.message = format!("{path}: {}", error.message);
     error
 }
 
@@ -90,7 +110,7 @@ fn check_ancestors(root: &Path, path: &str) -> Result<(), Error> {
         match fs::symlink_metadata(&full) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(failed(&name, error)),
         }
         let resolved = resolve(&full).map_err(|error| {
             conflict(
@@ -117,16 +137,19 @@ fn read(root: &Path, path: &str) -> Result<Option<String>, Error> {
     check_ancestors(root, path)?;
     let full = root.join(path);
     match fs::symlink_metadata(&full) {
-        Ok(existing) if existing.file_type().is_file() => String::from_utf8(fs::read(&full)?)
-            .map(Some)
-            .map_err(|_| conflict(path, "is not UTF-8 text", PATH_HINT)),
+        Ok(existing) if existing.file_type().is_file() => {
+            let content = fs::read(&full).map_err(|error| failed(path, error))?;
+            String::from_utf8(content)
+                .map(Some)
+                .map_err(|_| conflict(path, "is not UTF-8 text", PATH_HINT))
+        }
         Ok(_) => Err(conflict(
             path,
             "exists but is not a regular file",
             PATH_HINT,
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(failed(path, error)),
     }
 }
 
@@ -139,12 +162,11 @@ fn file_step(
     let (status, write) = match current {
         None => ("created", Some(Write::Create(content))),
         Some(original) if original == content => ("unchanged", None),
-        // Replacing a file by renaming would otherwise bypass its read-only mode.
-        Some(_) if fs::metadata(root.join(&path))?.permissions().readonly() => {
+        Some(_) if !super::writable(&root.join(&path))? => {
             return Err(conflict(
                 &path,
                 "needs an update but is read-only",
-                "Make the file writable, then run vrdx init again.",
+                WRITABLE_HINT,
             ));
         }
         Some(original) => ("updated", Some(Write::Replace { original, content })),
@@ -156,18 +178,55 @@ fn file_step(
     })
 }
 
-/// Every released SKILL.md carries a `vrdx-skill` key in its front matter.
+/// Every released SKILL.md has a `vrdx-skill` key below `metadata` in its front matter.
+///
+/// Only the plain layout of the released files counts, so text inside another value never does.
 fn is_skill(text: &str) -> bool {
-    let mut lines = text.lines();
-    lines.next().is_some_and(|line| line.trim_end() == "---")
-        && lines
-            .take_while(|line| line.trim_end() != "---")
-            .any(|line| line.trim_start().starts_with("vrdx-skill:"))
+    let mut lines = text.trim_start_matches(BYTE_ORDER_MARK).lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return false;
+    }
+    let lines: Vec<_> = lines.collect();
+    let Some(end) = lines.iter().position(|line| line.trim_end() == "---") else {
+        return false;
+    };
+    let mut children = lines
+        .into_iter()
+        .take(end)
+        .skip_while(|line| line.trim_end() != "metadata:")
+        .skip(1)
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .take_while(|line| line.starts_with(' '))
+        .peekable();
+    let indent = |line: &str| {
+        line.len()
+            .saturating_sub(line.trim_start_matches(' ').len())
+    };
+    let own = children.peek().map_or(0, |line| indent(line));
+    children
+        .filter(|line| indent(line) == own)
+        .map_while(|line| {
+            let (key, value) = line.trim_start().split_once(':')?;
+            let plain = key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte));
+            (plain && (value.is_empty() || value.starts_with(' '))).then_some(key)
+        })
+        .any(|key| key == "vrdx-skill")
 }
 
-/// Released onboarding guides have no marker, only this title. Keep it when editing the guide.
 fn is_onboarding(text: &str) -> bool {
-    text.lines().next() == Some(ONBOARDING_TITLE) && text.contains("vrdx")
+    let mut lines = text.trim_start_matches(BYTE_ORDER_MARK).lines();
+    let [title, blank, opening] = RELEASED_ONBOARDING;
+    match lines.next().map(str::trim_end) {
+        Some(ONBOARDING_MARKER) => true,
+        Some(first) => {
+            first == title
+                && lines.next() == Some(blank)
+                && lines.next().is_some_and(|line| line.starts_with(opening))
+        }
+        None => false,
+    }
 }
 
 /// Local edits to files vrdx wrote are replaced; any other file is a conflict.
@@ -251,19 +310,19 @@ fn claude_steps(root: &Path) -> Result<Vec<Step>, Error> {
     }
 }
 
-fn block(collection: &str) -> String {
-    let scope = if collection == "decisions" {
+fn block(collection: &str) -> Result<String, Error> {
+    let scope = if collection == super::cli::DEFAULT_DIR {
         String::new()
     } else {
-        let quoted = shlex::try_quote(collection).unwrap_or(std::borrow::Cow::Borrowed(collection));
-        format!(" Pass `--dir {quoted}` to every vrdx command.")
+        let flag = super::authoring::dir_flag(collection)?;
+        format!(" Pass `{flag}` to every vrdx command.")
     };
-    format!(
+    Ok(format!(
         "{START}\n## Decisions\n\nConsequential engineering decisions live in `{collection}/` as vrdx records.{scope} \
 Before a choice with lasting consequences, run `vrdx context \"<question>\" --json`. \
 After the user agrees, record it with `vrdx new --from-json - --json`. \
 The JSON input and the full workflow are in `{SKILL_DIR}/SKILL.md`.\n{END}\n"
-    )
+    ))
 }
 
 /// The folder a block written by any released version names.
@@ -273,106 +332,55 @@ fn named_collection(block: &str) -> Option<&str> {
     Some(collection)
 }
 
-/// An open Markdown code fence.
-struct Fence {
-    mark: char,
-    length: usize,
-    quoted: bool,
-}
-
-/// Split a fence line into its character, its length and the text after it.
-fn fence_line(line: &str) -> Option<(char, usize, &str)> {
-    let mark = line.chars().next().filter(|mark| "`~".contains(*mark))?;
-    let rest = line.trim_start_matches(mark);
-    let length = line.len().saturating_sub(rest.len());
-    (length >= 3).then_some((mark, length, rest))
-}
-
-/// Remove the quote and list markers in front of a line's content.
-fn unnested(line: &str) -> &str {
-    let mut rest = line.trim_start();
-    loop {
-        let after_digits = rest.trim_start_matches(|digit: char| digit.is_ascii_digit());
-        let markers: &[&str] = if after_digits.len() < rest.len() {
-            &[". ", ") "]
-        } else {
-            &[">", "- ", "* ", "+ "]
-        };
-        let Some(next) = markers
-            .iter()
-            .find_map(|marker| after_digits.strip_prefix(marker))
-        else {
-            return rest;
-        };
-        rest = next.trim_start();
-    }
-}
-
-impl Fence {
-    fn open(line: &str) -> Option<Self> {
-        let (mark, length, info) = fence_line(unnested(line))?;
-        (mark != '`' || !info.contains('`')).then(|| Self {
-            mark,
-            length,
-            quoted: line.trim_start().starts_with('>'),
-        })
-    }
-
-    fn closed_by(&self, line: &str) -> bool {
-        let content =
-            line.trim_start_matches(|c: char| c.is_whitespace() || self.quoted && c == '>');
-        fence_line(content).is_some_and(|(mark, length, rest)| {
-            mark == self.mark && length >= self.length && rest.trim().is_empty()
-        })
-    }
-}
-
-/// Find the managed block. Markers count only alone on a line and outside code.
+/// Find the managed block: one start and one end marker, each alone and unindented on a line.
+///
+/// The Markdown parser decides what is a fenced code block, where markers are examples.
+/// A marker line anywhere else that is not plainly vrdx's own is a conflict.
 fn find_block(text: &str) -> Result<Option<Range<usize>>, Error> {
-    let mut fence: Option<Fence> = None;
+    // To the parser, a byte order mark would be text in front of the first line.
+    let body = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+    let (mut code, mut comments) = (Vec::new(), Vec::new());
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => code.push(range),
+            Event::Start(Tag::HtmlBlock) => comments.push(range),
+            _ => {}
+        }
+    }
     let (mut starts, mut ends) = (Vec::new(), Vec::new());
     let mut next = 0_usize;
-    for line in text.split_inclusive('\n') {
+    for line in body.split_inclusive('\n') {
         let offset = next;
         next = next.saturating_add(line.len());
-        let content = line.trim_start();
-        // A quoted code block ends with its quote, even without a closing fence.
-        if fence.as_ref().is_some_and(|open| open.quoted) && !content.starts_with('>') {
-            fence = None;
-        }
-        if let Some(open) = &fence {
-            if open.closed_by(line) {
-                fence = None;
-            }
+        let marker = line.trim();
+        if marker != START && marker != END || code.iter().any(|range| range.contains(&offset)) {
             continue;
         }
-        fence = Fence::open(line);
-        let marker = content.trim_end();
-        if marker != START && marker != END {
-            continue;
-        }
-        let indent = line.len().saturating_sub(content.len());
-        if indent > 3 || line.starts_with('\t') {
+        let own_block = comments.iter().any(|range| {
+            range.start == offset
+                && body
+                    .get(range.clone())
+                    .is_some_and(|block| block.trim() == marker)
+        });
+        if !line.starts_with(marker) || !own_block {
             return Err(conflict(
                 AGENTS,
-                "has an indented vrdx marker that may be a code example",
+                "has a vrdx marker that is indented or inside other HTML, so it may be an example",
                 BLOCK_HINT,
             ));
         }
         if marker == START {
-            starts.push(offset.saturating_add(indent));
+            starts.push(offset);
         } else {
             ends.push(next);
         }
     }
+    let skipped = text.len().saturating_sub(body.len());
     match (starts.as_slice(), ends.as_slice()) {
-        ([], []) if fence.is_some() => Err(conflict(
-            AGENTS,
-            "has a code block that is never closed, so the vrdx block would become code",
-            "Close the code block in AGENTS.md. Keep <!-- vrdx:start --> and <!-- vrdx:end --> outside it. Then run vrdx init again.",
-        )),
         ([], []) => Ok(None),
-        ([start], [end]) if start < end => Ok(Some(*start..*end)),
+        ([start], [end]) if start < end => Ok(Some(
+            start.saturating_add(skipped)..end.saturating_add(skipped),
+        )),
         _ => Err(conflict(
             AGENTS,
             "does not have exactly one vrdx start marker followed by one end marker",
@@ -382,8 +390,12 @@ fn find_block(text: &str) -> Result<Option<Range<usize>>, Error> {
 }
 
 /// Put the block into AGENTS.md with the line endings most of the file uses.
-fn agents_content(current: &str, span: Option<&Range<usize>>, collection: &str) -> String {
-    let mut block = block(collection);
+fn agents_content(
+    current: &str,
+    span: Option<&Range<usize>>,
+    collection: &str,
+) -> Result<String, Error> {
+    let mut block = block(collection)?;
     let windows_lines = current.matches("\r\n").count();
     let mut newline = "\n";
     if windows_lines.saturating_mul(2) > current.matches('\n').count() {
@@ -393,7 +405,7 @@ fn agents_content(current: &str, span: Option<&Range<usize>>, collection: &str) 
     if let Some(Range { start, end }) = span {
         let before = current.get(..*start).unwrap_or_default();
         let after = current.get(*end..).unwrap_or_default();
-        return format!("{before}{block}{after}");
+        return Ok(format!("{before}{block}{after}"));
     }
     let mut next = current.to_owned();
     if !next.is_empty() && !next.ends_with('\n') {
@@ -403,11 +415,22 @@ fn agents_content(current: &str, span: Option<&Range<usize>>, collection: &str) 
         next.push_str(newline);
     }
     next.push_str(&block);
-    next
+    // After a code block or comment without an end, the new block would become part of it.
+    if !matches!(find_block(&next), Ok(Some(_))) {
+        return Err(conflict(
+            AGENTS,
+            "has a code block or HTML that is never closed, so the vrdx block would become part of it",
+            UNCLOSED_HINT,
+        ));
+    }
+    Ok(next)
 }
 
 /// Every Markdown file in a collection must be a record, so managed files need another folder.
-fn check_separate(root: &Path, steps: &[Step], collection: &str) -> Result<PathBuf, Error> {
+///
+/// This compares with the layout `init` leaves behind, where the Claude link leads to the
+/// skill. Letter case is ignored, because many file systems ignore it too.
+fn check_collection(root: &Path, steps: &[Step], collection: &str) -> Result<PathBuf, Error> {
     let folder = resolve(&root.join(collection)).map_err(|error| {
         conflict(
             collection,
@@ -415,15 +438,25 @@ fn check_separate(root: &Path, steps: &[Step], collection: &str) -> Result<PathB
             PATH_HINT,
         )
     })?;
-    for step in steps {
-        let mut landing = root.join(&step.path);
-        if Path::new(&step.path)
-            .extension()
-            .is_some_and(|extension| extension == "md")
-        {
-            landing.pop();
-        }
-        if resolve(&landing)? == folder {
+    let lowercase = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    // The path itself may be a link that leads nowhere yet, so only its parent is followed.
+    let place = |path: &str| -> Result<PathBuf, Error> {
+        let full = root.join(path);
+        let parent = resolve(full.parent().unwrap_or(root))?;
+        Ok(lowercase(
+            &parent.join(full.file_name().unwrap_or_default()),
+        ))
+    };
+    let linked = |step: &&Step| step.path == CLAUDE_LINK;
+    let mut planned = lowercase(&folder);
+    if steps.iter().any(|step| linked(&step))
+        && let Ok(rest) = planned.strip_prefix(place(CLAUDE_LINK)?)
+    {
+        planned = lowercase(&resolve(&root.join(SKILL_DIR))?).join(rest);
+    }
+    for step in steps.iter().filter(|step| !linked(step)) {
+        let file = place(&step.path)?;
+        if file.parent() == Some(&planned) || planned.starts_with(&file) {
             let mut error = Error::new(
                 "usage",
                 format!(
@@ -435,7 +468,53 @@ fn check_separate(root: &Path, steps: &[Step], collection: &str) -> Result<PathB
             return Err(error);
         }
     }
+    if folder.exists() && !folder.is_dir() {
+        return Err(conflict(
+            collection,
+            "cannot be used as the collection folder, because it is a file",
+            PATH_HINT,
+        ));
+    }
     Ok(folder)
+}
+
+/// Check that every folder that gets a new file accepts one, before the first write.
+///
+/// A dry run looks only at the permission bits. A real run also tries a temporary file,
+/// which finds access control lists, other owners and read-only volumes.
+fn check_folders(root: &Path, steps: &[Step], dry_run: bool) -> Result<(), Error> {
+    let mut checked = BTreeSet::new();
+    for step in steps.iter().filter(|step| step.write.is_some()) {
+        let full = root.join(&step.path);
+        let Some(folder) = full.ancestors().skip(1).find(|folder| folder.is_dir()) else {
+            continue;
+        };
+        if !checked.insert(folder.to_owned()) {
+            continue;
+        }
+        let name = match folder.strip_prefix(root) {
+            Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
+            _ => "The project folder".to_owned(),
+        };
+        // On Windows the read-only attribute of a folder does not protect its content.
+        let locked = cfg!(unix) && fs::metadata(folder)?.permissions().readonly();
+        let result = if locked {
+            Err(io::ErrorKind::PermissionDenied.into())
+        } else if dry_run {
+            Ok(())
+        } else {
+            tempfile::tempfile_in(folder).map(drop)
+        };
+        result.map_err(|error| match error.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => conflict(
+                &name,
+                &format!("is not writable, so {} cannot be written", step.path),
+                WRITABLE_HINT,
+            ),
+            _ => failed(&name, error),
+        })?;
+    }
+    Ok(())
 }
 
 fn apply(root: &Path, step: &Step) -> Result<(), Error> {
@@ -519,13 +598,20 @@ pub(super) fn run(collection: &Path, explicit: bool, dry_run: bool) -> Result<Va
         },
         _ => (given, false),
     };
-    let content = agents_content(current, span.as_ref(), &collection);
+    let content = agents_content(current, span.as_ref(), &collection)?;
     steps.push(file_step(&root, AGENTS.into(), agents, content)?);
-    let folder = check_separate(&root, &steps, &collection)?;
+    let folder = check_collection(&root, &steps, &collection)?;
+    check_folders(&root, &steps, dry_run)?;
 
     if !dry_run {
         for step in &steps {
-            apply(&root, step)?;
+            apply(&root, step).map_err(|mut error| {
+                if !error.message.starts_with(&step.path) {
+                    error.message = format!("{}: {}", step.path, error.message);
+                }
+                error.hint = CONTINUE_HINT;
+                error
+            })?;
         }
     }
     Ok(json!({
