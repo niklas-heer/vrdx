@@ -3,10 +3,40 @@
 // All record content enters the document as text; Markdown never becomes raw HTML.
 const $ = (id) => document.getElementById(id);
 const statuses = ["accepted", "proposed", "rejected", "deprecated", "superseded"];
-const state = { graph: { decisions: {}, edges: [], findings: [] }, valid: true, status: "", tags: new Set(), query: "", view: "graph", focused: null, selected: null, loaded: false };
-let snapshot = "";
-let loading = false;
-let suggestionRequest = 0;
+const relationNames = {
+  supersedes: ["supersedes", "superseded by"],
+  depends_on: ["depends on", "required by"],
+  related_to: ["related to", "related to"],
+};
+const relationOrder = ["superseded by", "supersedes", "depends on", "required by", "related to"];
+const pageSize = 150;
+const dateFormat = new Intl.DateTimeFormat("en", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const timeFormat = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" });
+
+let version = 0; // Counts the changes of the collection.
+const state = {
+  loaded: false,
+  valid: true,
+  findings: [],
+  collection: { name: "", path: "", command: "vrdx" },
+  records: [], // Newest first.
+  byId: new Map(),
+  links: new Map(),
+  statusCounts: new Map(),
+  tagCounts: new Map(),
+  status: "",
+  tags: new Set(),
+  query: "",
+  route: { view: "map", map: null, record: null },
+  known: new Set(), // Every ID seen so far, to tell a removed record from a wrong link.
+  limit: pageSize,
+  neighborLimit: pageSize,
+  pinned: null, // A record the overview shows first, because its place is beyond the limit.
+  origin: null, // Where the overview was when a decision was selected.
+  mapWidth: 0,
+};
+
+// --- Small DOM helpers -------------------------------------------------------
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -14,496 +44,803 @@ function element(tag, className, text) {
   if (text !== undefined) node.textContent = text;
   return node;
 }
-function button(className, text, action) {
+function button(className, text, action, key) {
   const node = element("button", className, text);
   node.type = "button";
+  if (key) node.dataset.key = key;
   node.addEventListener("click", action);
   return node;
 }
 function badge(status) {
   const node = element("span", "badge");
-  node.append(element("span", `status-dot ${statuses.includes(status) ? status : ""}`), document.createTextNode(status));
+  node.append(element("span", `status-dot ${status}`), capitalize(status));
   return node;
+}
+function capitalize(text) {
+  return text ? text[0].toUpperCase() + text.slice(1) : text;
+}
+function count(number, singular, plural = `${singular}s`) {
+  return `${number.toLocaleString("en")} ${number === 1 ? singular : plural}`;
 }
 function dateLabel(date) {
   const value = new Date(`${date}T12:00:00Z`);
-  return Number.isNaN(value.getTime()) ? date : new Intl.DateTimeFormat("en", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(value);
+  return Number.isNaN(value.getTime()) ? date : dateFormat.format(value);
 }
-function decisions() {
-  return Object.values(state.graph.decisions).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
 }
-function filtered() {
-  const words = state.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  return decisions().filter((record) => {
-    if (state.status && record.status !== state.status) return false;
-    if (![...state.tags].every((tag) => record.tags.some((candidate) => candidate.toLowerCase() === tag))) return false;
-    const text = [record.title, record.body, record.id, record.status, ...record.tags].join(" ").toLowerCase();
-    return words.every((word) => text.includes(word));
+/** Replace a node's children only when what they show has changed. */
+const signatures = new WeakMap();
+function patch(node, signature, build) {
+  if (signatures.get(node) === signature) return false;
+  signatures.set(node, signature);
+  node.replaceChildren(...build());
+  return true;
+}
+/** Update a list of keyed children, keeping the nodes of items that stay. */
+function keyed(container, items, key, create, update) {
+  const wanted = new Set(items.map(key));
+  const existing = new Map();
+  for (const node of [...container.children]) {
+    if (wanted.has(node.dataset.key)) existing.set(node.dataset.key, node); else node.remove();
+  }
+  let next = container.firstElementChild;
+  for (const item of items) {
+    const id = key(item);
+    let node = existing.get(id);
+    if (!node) { node = create(item); node.dataset.key = id; }
+    update(node, item);
+    if (node === next) next = next.nextElementSibling; else container.insertBefore(node, next);
+  }
+}
+/** Run an update and give focus back to the same control, or to the fallback. */
+function keepFocus(update, fallback) {
+  const before = document.activeElement;
+  const key = before?.dataset.key;
+  const areas = [];
+  for (let node = before?.parentElement; node && node !== document.body; node = node.parentElement) areas.push(node);
+  update();
+  const usable = (node) => node && node !== document.body && node.isConnected && node.checkVisibility();
+  if (!before || before === document.body || usable(document.activeElement)) return;
+  const area = areas.find((node) => node.isConnected);
+  const same = key && area?.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  const target = [before, same].find(usable) || fallback?.();
+  target?.focus({ preventScroll: true });
+}
+function copyButton(label, text) {
+  const node = button("small-button", label, async () => {
+    try { await navigator.clipboard.writeText(text); node.textContent = "Copied"; }
+    catch { node.textContent = "Select the text to copy"; }
+  }, "copy");
+  return node;
+}
+
+// --- Address: every selection, open record and view is one history step ------
+
+function readRoute() {
+  const hash = location.hash.slice(1);
+  if (/^[0-9A-Za-z]{10,}$/.test(hash)) return { view: "map", map: null, record: hash.toUpperCase() };
+  const values = new URLSearchParams(hash);
+  return { view: values.get("view") === "records" ? "records" : "map", map: values.get("map") || null, record: values.get("record") || null };
+}
+function routeHash({ view, map, record }) {
+  if (record && !map && view === "map") return `#${record}`;
+  const values = new URLSearchParams();
+  if (view === "records") values.set("view", view);
+  if (map) values.set("map", map);
+  if (record) values.set("record", record);
+  return values.size ? `#${values}` : "";
+}
+function pushRoute(change) {
+  const next = { ...state.route, ...change };
+  if (routeHash(next) === routeHash(state.route)) return false;
+  history.pushState(null, "", routeHash(next) || location.pathname);
+  return next;
+}
+function go(change) {
+  const next = pushRoute(change);
+  if (next) show(next);
+}
+const selectDecision = (id) => go({ map: id, view: "map", record: null });
+const openRecord = (id) => go({ record: id });
+
+/** Show another route and move focus and scroll to where the reader looks next. */
+function show(next) {
+  const previous = state.route;
+  const pane = $("graph-scroll");
+  const selected = next.map !== previous.map && state.byId.has(next.map);
+  const returning = previous.map && !next.map && next.view === "map";
+  if (next.map && !previous.map) state.origin = { id: next.map, pane: pane.scrollTop, page: scrollY };
+  if (next.map !== previous.map) state.neighborLimit = pageSize;
+  const origin = state.origin || { id: previous.map };
+  if (returning) includeInMap(origin.id);
+  state.route = next;
+  keepFocus(render, () => next.view === "map" ? $("graph-view") : $("cards-view"));
+  if (selected && next.view === "map") {
+    pane.scrollTop = 0;
+    const panel = $("graph-panel").getBoundingClientRect();
+    if (panel.top < 0 || panel.top > innerHeight / 2) $("graph-panel").scrollIntoView({ block: "start" });
+    if (!next.record) mapNode(next.map)?.focus({ preventScroll: true });
+  } else if (returning) {
+    state.origin = null;
+    pane.scrollTop = origin.pane ?? 0;
+    if (origin.page !== undefined) scrollTo(0, origin.page);
+    const node = mapNode(origin.id);
+    if (!next.record) (node || $("graph-view")).focus({ preventScroll: true });
+    if (node && origin.pane === undefined) node.scrollIntoView({ block: "center" });
+  }
+}
+
+// --- Data --------------------------------------------------------------------
+
+function ingest({ graph, valid, collection }) {
+  state.loaded = true;
+  state.valid = valid;
+  state.findings = graph.findings;
+  state.collection = collection;
+  state.records = Object.values(graph.decisions).sort((a, b) => b.date.localeCompare(a.date) || (b.id > a.id ? 1 : -1));
+  state.byId = new Map(state.records.map((record) => [record.id, record]));
+  state.links = new Map();
+  state.statusCounts = new Map([["", state.records.length]]);
+  state.tagCounts = new Map();
+  for (const [rank, record] of state.records.entries()) {
+    state.known.add(record.id);
+    record.rank = rank;
+    record.search = [record.title, record.body, record.id, record.status, ...record.tags].join("\n").toLowerCase();
+    record.tagKeys = new Set(record.tags.map((tag) => tag.toLowerCase()));
+    record.dateLabel = dateLabel(record.date);
+    state.statusCounts.set(record.status, (state.statusCounts.get(record.status) || 0) + 1);
+    for (const tag of record.tags) {
+      const previous = state.tagCounts.get(tag.toLowerCase());
+      state.tagCounts.set(tag.toLowerCase(), { label: previous?.label || tag, count: (previous?.count || 0) + 1 });
+    }
+  }
+  const add = (id, link) => { if (state.links.has(id)) state.links.get(id).push(link); else state.links.set(id, [link]); };
+  for (const edge of graph.edges) {
+    const [forward, backward] = relationNames[edge.relation];
+    add(edge.from, { id: edge.to, kind: forward, edge });
+    if (edge.from !== edge.to) add(edge.to, { id: edge.from, kind: backward, edge });
+  }
+  for (const links of state.links.values()) links.sort((a, b) => relationOrder.indexOf(a.kind) - relationOrder.indexOf(b.kind));
+  for (const id of contents.keys()) if (!state.byId.has(id)) contents.delete(id);
+}
+const linksOf = (id) => state.links.get(id) || [];
+let found = { key: "", records: [] };
+function matches() {
+  const key = JSON.stringify([version, state.status, [...state.tags], state.query]);
+  if (found.key !== key) found = { key, records: search() };
+  return found.records;
+}
+function search() {
+  const words = state.query.toLowerCase().split(/\s+/).filter(Boolean);
+  return state.records.filter((record) => (!state.status || record.status === state.status)
+    && [...state.tags].every((tag) => record.tagKeys.has(tag))
+    && words.every((word) => record.search.includes(word)));
+}
+const isFiltered = () => !!(state.status || state.tags.size || state.query.trim());
+
+/** Apply a filter. It leaves the selected decision, which may no longer match. */
+function filter(change, fallback) {
+  change();
+  state.limit = pageSize;
+  state.pinned = state.origin = null;
+  state.route = pushRoute({ map: null }) || state.route;
+  keepFocus(() => { renderFilters(); render(); }, fallback);
+  $("graph-scroll").scrollTop = 0;
+}
+function toggleTag(tag) {
+  if (!state.tags.delete(tag)) state.tags.add(tag);
+}
+let searchTimer = 0;
+function resetFilters() {
+  clearTimeout(searchTimer);
+  $("search").value = "";
+  filter(() => { state.status = ""; state.query = ""; state.tags.clear(); }, () => $("search"));
+}
+
+// --- Rendering ---------------------------------------------------------------
+
+function renderFilters() {
+  keyed($("status-filters"), ["", ...statuses], (status) => status || "all", (status) => {
+    const node = button("filter-button", "", () => filter(() => { state.status = status; }));
+    node.append(element("span", `status-dot ${status}`), element("span", "", status ? capitalize(status) : "All decisions"), element("span", "filter-count"));
+    return node;
+  }, (node, status) => {
+    node.setAttribute("aria-pressed", String(state.status === status));
+    setText(node.lastElementChild, String(state.statusCounts.get(status) || 0));
+  });
+  const tags = [...state.tagCounts].sort(([a], [b]) => a.localeCompare(b));
+  keyed($("tag-filters"), tags, ([tag]) => tag, ([tag]) => {
+    const node = button("tag-button", "", () => filter(() => toggleTag(tag)));
+    node.append(element("span", "tag-name"), element("span", "tag-count"));
+    return node;
+  }, (node, [tag, { label, count: total }]) => {
+    node.setAttribute("aria-pressed", String(state.tags.has(tag)));
+    setText(node.firstElementChild, label);
+    setText(node.lastElementChild, String(total));
+  });
+  $("no-tags").hidden = !!tags.length;
+  $("clear-tags").hidden = !state.tags.size;
+}
+
+function render() {
+  const { route, collection } = state;
+  const found = matches();
+  const total = state.records.length;
+  const selected = route.view === "map" && state.byId.get(route.map);
+  setText($("page-title"), collection.name);
+  setText($("collection-path"), collection.path);
+  const open = state.byId.get(route.record) || selected;
+  const place = collection.path === "decisions" || !collection.path ? collection.name : `${collection.name}/${collection.path}`;
+  document.title = open ? `${open.title} · ${place}` : `${place} · Decisions`;
+
+  setText($("collection-title"), state.status ? `${capitalize(state.status)} decisions` : "All decisions");
+  setText($("result-count"), isFiltered() ? `${found.length.toLocaleString("en")} of ${count(total, "record")}` : count(total, "record"));
+  keyed($("active-filters"), [...state.tags], (tag) => tag, (tag) => {
+    const label = state.tagCounts.get(tag)?.label || tag;
+    const node = button("chip", `${label} ×`, () => {
+      const next = node.nextElementSibling || node.previousElementSibling;
+      filter(() => state.tags.delete(tag), () => next || $("search"));
+    });
+    node.setAttribute("aria-label", `Remove topic ${label}`);
+    return node;
+  }, () => {});
+  $("cards-view").setAttribute("aria-pressed", String(route.view === "records"));
+  $("graph-view").setAttribute("aria-pressed", String(route.view === "map"));
+  $("controls").hidden = $("summary").hidden = !total;
+  $("records").hidden = route.view !== "records" || !found.length;
+  $("graph-panel").hidden = route.view !== "map" || !(found.length || selected);
+  $("empty").hidden = !!(found.length || selected);
+  $("more").hidden = true;
+  renderMissing();
+  if (!$("empty").hidden) renderEmpty(total);
+  else if (route.view === "map") renderMap(found, selected);
+  else renderCards(found);
+  renderDialog();
+}
+function renderMissing() {
+  const missing = [state.route.record, state.route.map].find((id) => id && !state.byId.has(id));
+  $("missing").hidden = !missing;
+  patch($("missing"), missing || "", () => !missing ? [] : [
+    element("strong", "", state.known.has(missing) ? "This record is no longer in this collection" : "No record with this ID in this collection"),
+    element("code", "", missing),
+    element("p", "", "Its file may have been removed, or vrdx could not read it."),
+    button("secondary-button", "Show all decisions", () => { go({ map: null, record: null }); $("main").focus({ preventScroll: true }); }, "all"),
+  ]);
+}
+function renderEmpty(total) {
+  patch($("empty"), JSON.stringify([!!total, state.valid, state.collection.command]), () => {
+    if (total) return [element("h2", "", "No matching decisions"), element("p", "", "Try another topic or a broader search."), button("primary-button", "Clear filters", resetFilters, "clear")];
+    if (!state.valid) return [element("h2", "", "No readable decisions"), element("p", "", "Fix the files listed above. This page updates within a few seconds.")];
+    const command = `${state.collection.command} new "Use a local cache"`;
+    const line = element("div", "command");
+    line.append(element("code", "", command), copyButton("Copy", command));
+    return [element("h2", "", "No decisions yet"), element("p", "", "Create the first one in your terminal. It appears here within a few seconds."), line];
   });
 }
+function renderMore(shown, total, noun) {
+  $("more").hidden = shown >= total;
+  setText($("more-count"), `Showing ${shown.toLocaleString("en")} of ${count(total, noun)}`);
+}
+
+/** The first words of the reasoning, without Markdown marks. */
 function excerpt(body) {
-  return body.replace(/^#{1,6}\s+.*$/gm, "").replace(/```[\s\S]*?```/g, "").replace(/[*_`>#]/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim();
+  const words = [];
+  let fence = null;
+  for (const line of body.split(/\r?\n/)) {
+    const mark = line.match(/^\s*(```|~~~)/)?.[1];
+    if (mark && (!fence || fence === mark)) { fence = fence ? null : mark; continue; }
+    if (fence || /^\s*(#{1,6}\s|\||<|-{3,}\s*$|={3,}\s*$)/.test(line)) continue;
+    words.push(line.replace(/^\s*(?:>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)+/, ""));
+    if (words.length > 12) break;
+  }
+  return words.join(" ").replace(/!?\[([^\]]*)\]\([^)\s]*\)+/g, "$1").replace(/[*`]|~~|\\(?=\W)|(?<!\w)_|_(?!\w)/g, "").replace(/\s+/g, " ").trim().slice(0, 400);
 }
-function resetFilters() {
-  state.focused = null;
-  state.status = "";
-  state.tags.clear();
-  state.query = "";
-  $("search").value = "";
-  renderFilters();
-  renderCollection();
-}
-function renderFilters() {
-  const all = decisions();
-  const statusContainer = $("status-filters");
-  statusContainer.replaceChildren();
-  for (const status of ["", ...statuses]) {
-    const node = button("filter-button", "", () => {
-      state.status = status; state.focused = null;
-      renderFilters();
-      renderCollection();
+function renderCards(found) {
+  const records = found.slice(0, state.limit);
+  renderMore(records.length, found.length, "record");
+  keyed($("records"), records, (record) => record.id, (record) => button("card", "", () => openRecord(record.id)), (node, record) => {
+    const links = linksOf(record.id).length;
+    record.excerpt ??= excerpt(record.body);
+    patch(node, JSON.stringify([record.title, record.status, record.date, record.tags, links, record.excerpt]), () => {
+      node.setAttribute("aria-label", `${record.title}, ${record.status}, ${record.dateLabel}, ${count(links, "connection")}. Read decision.`);
+      const top = element("span", "card-top");
+      top.append(badge(record.status), element("span", "muted", record.dateLabel));
+      const bottom = element("span", "card-bottom");
+      bottom.append(...record.tags.map((tag) => element("span", "tag", tag)), element("span", "card-links", count(links, "connection")));
+      return [top, element("strong", "", record.title), ...(record.excerpt ? [element("span", "card-excerpt", record.excerpt)] : []), bottom];
     });
-    node.setAttribute("aria-pressed", String(state.status === status));
-    node.append(element("span", `status-dot ${status}`), element("span", "", status ? status[0].toUpperCase() + status.slice(1) : "All decisions"), element("span", "filter-count", String(all.filter((d) => !status || d.status === status).length)));
-    statusContainer.append(node);
-  }
-  const tags = new Map();
-  for (const record of all) for (const tag of record.tags) {
-    const key = tag.toLowerCase();
-    const previous = tags.get(key);
-    tags.set(key, { label: previous?.label || tag, count: (previous?.count || 0) + 1 });
-  }
-  $("tag-filters").replaceChildren();
-  for (const [tag, { label, count }] of [...tags].sort(([a], [b]) => a.localeCompare(b))) {
-    const node = button("tag-button", label, () => {
-      state.focused = null;
-      if (state.tags.has(tag)) state.tags.delete(tag); else state.tags.add(tag);
-      renderFilters();
-      renderCollection();
-    });
-    node.append(element("span", "", ` ${count}`));
-    node.setAttribute("aria-pressed", String(state.tags.has(tag)));
-    $("tag-filters").append(node);
-  }
-  if (!tags.size) $("tag-filters").append(element("span", "muted", "Topics appear when you add tags."));
-  $("clear-tags").hidden = !state.tags.size;
-  const stats = [
-    [all.length, "Decisions", "A record of your reasoning"],
-    [all.filter((record) => record.status === "accepted").length, "Accepted", state.valid ? "Marked as accepted" : "Collection needs review"],
-    [state.graph.edges.length, "Connections", `${tags.size} topics to explore`],
-  ];
-  $("stats").replaceChildren(...stats.map(([count, label, note]) => {
-    const node = element("div", "stat");
-    const text = element("span", "stat-label", label);
-    text.append(element("small", "", note));
-    node.append(element("span", "stat-number", String(count).padStart(2, "0")), text);
-    return node;
-  }));
-  $("status-legend").replaceChildren(...statuses.map(badge));
+  });
 }
-function renderCollection() {
-  const records = filtered();
-  if (state.focused && !state.graph.decisions[state.focused]) state.focused = null;
-  const total = decisions().length;
-  $("collection-title").textContent = state.status ? `${state.status[0].toUpperCase()}${state.status.slice(1)} decisions` : "All decisions";
-  $("result-count").textContent = `${records.length} of ${total} records${state.view === "cards" ? " · Newest first" : " · Explore their connections"}`;
-  $("cards-view").setAttribute("aria-pressed", String(state.view === "cards"));
-  $("graph-view").setAttribute("aria-pressed", String(state.view === "graph"));
-  $("active-filters").replaceChildren(...[...state.tags].map((tag) => button("", `${tag} ×`, () => {
-    state.tags.delete(tag); state.focused = null;
-    renderFilters();
-    renderCollection();
-  })));
-  $("records").hidden = state.view !== "cards" || !records.length;
-  $("graph-panel").hidden = state.view !== "graph" || (!records.length && !state.focused);
-  $("empty").hidden = !!records.length || (state.view === "graph" && !!state.focused);
-  if (!records.length && !(state.view === "graph" && state.focused)) {
-    $("empty").replaceChildren(element("h3", "", total ? "A little too specific?" : "The next decision starts here."), element("p", "", total ? "No decisions match these filters. Try another topic or a broader search." : "Your collection is ready for its first record. Create a Markdown decision with the CLI, then watch it appear here."));
-    if (total) $("empty").append(button("", "Clear filters", resetFilters));
-    else $("empty").append(element("code", "", "vrdx new --help"));
-    return;
+
+// --- Map ---------------------------------------------------------------------
+
+const mapNode = (id) => id && $("graph-workspace").querySelector(`.graph-node[data-key="${CSS.escape(id)}"]`);
+let mapLines = new Map(); // Record ID to the lines drawn for it.
+let traced = [];
+
+/** Whole connected groups first, then unconnected records, up to the limit. */
+function visibleGroups(found, limit) {
+  const pinned = found.find((record) => record.id === state.pinned);
+  const { groups, loose } = connectedGroups(pinned ? [pinned, ...found] : found, state.links);
+  const visible = [];
+  // An unconnected pinned record is shown even when the groups fill the map.
+  const kept = pinned && loose[0] === pinned ? 1 : 0;
+  let shown = kept, complete = true;
+  for (const group of groups) {
+    const room = limit - shown;
+    if (group.length > room && shown >= limit / 2) { complete = false; break; }
+    // A huge group is cut, starting from its newest or its pinned record.
+    const part = group.length > room && group.length > limit * 1.5 ? group.slice(0, room) : group;
+    visible.push(part);
+    shown += part.length;
+    if (part.length < group.length) { complete = false; break; }
   }
-  if (state.view === "graph") { renderGraph(records); return; }
-  $("records").replaceChildren(...records.map((record) => {
-    const node = button("card", "", () => openRecord(record.id));
-    node.setAttribute("aria-label", `${record.title}, ${record.status}. Read decision.`);
-    const top = element("div", "card-top");
-    top.append(badge(record.status), element("span", "card-date", dateLabel(record.date)));
-    const tags = element("div", "card-tags");
-    tags.append(...record.tags.map((tag) => element("span", "tag", tag)));
-    const links = state.graph.edges.filter((edge) => edge.from === record.id || edge.to === record.id).length;
-    const bottom = element("div", "card-bottom");
-    bottom.append(element("span", "", `${links} ${links === 1 ? "connection" : "connections"}`), element("span", "", "↗"));
-    node.append(top, element("h3", "", record.title), element("p", "card-excerpt", excerpt(record.body) || "Open this record to explore its metadata and connections."), tags, bottom);
-    return node;
-  }));
+  const rest = loose.slice(0, kept + (complete ? Math.max(0, limit - shown) : 0));
+  return { groups: visible, loose: rest, shown: shown - kept + rest.length };
 }
-function selectDecision(id) {
-  state.focused = id;
-  renderCollection();
-  $("graph-scroll").scrollTop = 0;
-  $("graph-scroll").scrollLeft = 0;
-  $("graph-selection").scrollTop = 0;
-  const selected = [...$("graph").querySelectorAll(".graph-node")].find((node) => node.dataset.id === id);
-  if (selected) selected.focus({ preventScroll: true });
-  else $("graph-view").focus();
+/** Keep the overview at its size. A record beyond it comes first with its group. */
+function includeInMap(id) {
+  const { groups, loose } = visibleGroups(matches(), state.limit);
+  if (![...groups, loose].some((group) => group.some((record) => record.id === id))) state.pinned = id;
 }
-function highlightConnections(id) {
-  const neighbors = new Set([id, ...relationships(id).map((link) => link.id)]);
-  for (const node of $("graph").querySelectorAll(".graph-node")) {
-    node.classList.toggle("is-highlighted", node.dataset.id === id);
-    node.classList.toggle("is-neighbor", !!id && node.dataset.id !== id && neighbors.has(node.dataset.id));
-    node.classList.toggle("is-muted", !!id && !neighbors.has(node.dataset.id));
-  }
-  for (const path of $("graph").querySelectorAll(".graph-edge")) {
-    const connected = !!id && (path.dataset.from === id || path.dataset.to === id);
-    path.classList.toggle("is-connected", connected);
-    path.classList.toggle("is-muted", !!id && !connected);
-  }
+/** The links between the given records. */
+function edgesBetween(records) {
+  const ids = new Set(records.map((record) => record.id));
+  const edges = new Set();
+  for (const id of ids) for (const { edge } of linksOf(id)) if (edge.from !== edge.to && ids.has(edge.from) && ids.has(edge.to)) edges.add(edge);
+  return [...edges];
 }
-function renderGraph(matches) {
-  const matchIds = new Set(matches.map((record) => record.id));
-  const selected = state.graph.decisions[state.focused];
-  const links = selected ? relationships(selected.id) : [];
-  const neighborIds = new Set(links.map((link) => link.id));
-  const neighbors = decisions().filter((record) => neighborIds.has(record.id) && record.id !== selected?.id);
-  const records = selected ? [selected, ...neighbors] : matches;
+function renderMap(found, selected, repeated = false) {
   $("graph-workspace").classList.toggle("has-selection", !!selected);
   $("clear-selection").hidden = !selected;
-  $("graph-title").textContent = selected ? selected.title : "Connections, made visible.";
-  $("graph-hint").textContent = selected
-    ? `${links.length} direct ${links.length === 1 ? "connection" : "connections"} · Select a neighbor to follow the story.`
-    : "Hover to trace connections. Select a decision to read its story alongside the map.";
-  const summary = $("graph-selection");
-  summary.hidden = !selected;
-  summary.replaceChildren();
+  $("graph-selection").hidden = !selected;
+  const isMatch = new Set(found.map((record) => record.id));
+  let groups, loose = [], total = found.length, shown;
+  const kinds = new Map();
   if (selected) {
-    const heading = element("div", "selection-heading");
-    heading.append(badge(selected.status), button("read-decision", "Expand record ↗", () => openRecord(selected.id)));
-    const title = element("h2", "reader-title", selected.title);
-    const metadata = element("p", "reader-source", `${dateLabel(selected.date)} · ${selected.file}`);
-    summary.append(heading, title, metadata);
-    if (!state.valid) summary.append(element("p", "detail-warning", "This collection has validation findings. Review them before relying on lifecycle or replacement relationships."));
-    summary.append(selected.body.trim() ? markdown(selected.body) : element("p", "muted", "This record has no written reasoning yet."));
-    const connections = element("section", "detail-section");
-    connections.append(element("h3", "", "Connected decisions"));
-    if (!links.length) connections.append(element("p", "muted", "No explicit connections yet. This decision stands on its own."));
-    for (const link of links) {
-      const target = state.graph.decisions[link.id];
-      const node = button("relation", "", () => selectDecision(link.id));
-      node.disabled = !target;
-      node.append(element("span", "relation-kind", link.kind), element("span", "relation-title", target ? target.title : `Missing: ${link.id}`));
-      if (target && !matchIds.has(link.id)) node.append(element("span", "context-label", "Outside filters"));
-      connections.append(node);
-    }
-    summary.append(connections);
-  }
-  const available = Math.min($("graph-scroll").clientWidth || 750, 1000);
-  const narrow = available < 590;
-  const columns = Math.max(1, Math.min(3, Math.floor(available / 280)));
-  const orbit = !selected && records.length >= 3 && records.length <= 4 && available >= 720;
-  const width = selected && !narrow ? Math.max(620, available) : Math.max(columns * 280 + 20, available, 280);
-  const height = orbit ? 470 : selected && !narrow ? Math.max(neighbors.length * 156 + 60, 360) : Math.max(Math.ceil(records.length / columns) * 170 + 70, 360);
+    for (const link of linksOf(selected.id)) if (state.byId.has(link.id) && link.id !== selected.id) kinds.set(link.id, [...(kinds.get(link.id) || []), link.kind]);
+    const near = [...kinds.keys()].slice(0, state.neighborLimit);
+    groups = [[selected, ...near.map((id) => state.byId.get(id))]];
+    total = kinds.size;
+    shown = near.length;
+  } else ({ groups, loose, shown } = visibleGroups(found, state.limit));
+  renderMore(shown, total, selected ? "connected decision" : "record");
+  setText($("graph-hint"), selected
+    ? (kinds.size ? `${count(kinds.size, "connected decision")}. Select one to follow it.` : "No connections yet. This decision stands on its own.")
+    : "Select a decision to read it beside the map.");
+
+  state.mapWidth = $("graph-scroll").clientWidth;
+  const layout = layoutMap({
+    groups,
+    edgesOf: selected ? (records) => edgesBetween(records).filter((edge) => edge.from === selected.id || edge.to === selected.id) : edgesBetween,
+    width: state.mapWidth,
+    height: selected ? 108 : 92,
+    around: !!selected,
+  });
   const graph = $("graph");
-  graph.replaceChildren();
-  graph.style.width = `${width}px`;
-  graph.style.height = `${height}px`;
-  const positions = new Map(records.map((record, index) => [record.id, orbit
-    ? { x: width / 2 - 115 + Math.cos(index * 2 * Math.PI / records.length - Math.PI / 2) * (width / 2 - 150), y: height / 2 - 58 + Math.sin(index * 2 * Math.PI / records.length - Math.PI / 2) * (height / 2 - 90) }
-    : selected && !narrow
-    ? (index === 0 ? { x: 40, y: height / 2 - 58 } : { x: width - 270, y: 30 + (index - 1) * 156 })
-    : { x: (width - columns * 280) / 2 + 25 + index % columns * 280, y: 32 + Math.floor(index / columns) * 170 }]));
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(width));
-  svg.setAttribute("height", String(height));
-  svg.setAttribute("aria-hidden", "true");
-  const defs = document.createElementNS(ns, "defs");
-  const kinds = ["supersedes", "depends_on", "related_to"];
-  for (const kind of kinds) {
-    const marker = document.createElementNS(ns, "marker");
-    for (const [key, value] of Object.entries({ id: `arrow-${kind}`, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse" })) marker.setAttribute(key, value);
-    const arrow = document.createElementNS(ns, "path");
-    arrow.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
-    arrow.style.fill = `var(--edge-${kind})`;
-    marker.append(arrow);
-    defs.append(marker);
-  }
-  svg.append(defs);
-  for (const edge of state.graph.edges) {
-    const from = positions.get(edge.from), to = positions.get(edge.to);
-    if (!from || !to || !kinds.includes(edge.relation)) continue;
-    if (selected && edge.from !== selected.id && edge.to !== selected.id) continue;
-    const path = document.createElementNS(ns, "path");
-    let d;
-    if (from.x !== to.x && (selected || from.y === to.y)) {
-      const right = to.x > from.x;
-      const sx = from.x + (right ? 230 : 0), tx = to.x + (right ? 0 : 230);
-      const sy = from.y + 58, ty = to.y + 58, bend = (sx + tx) / 2;
-      d = `M ${sx} ${sy} C ${bend} ${sy}, ${bend} ${ty}, ${tx} ${ty}`;
-    } else {
-      const downward = to.y > from.y;
-      const sx = from.x + 115, sy = from.y + (downward ? 116 : 0);
-      const tx = to.x + 115, ty = to.y + (downward ? 0 : 116);
-      const bend = (sy + ty) / 2;
-      d = `M ${sx} ${sy} C ${sx} ${bend}, ${tx} ${bend}, ${tx} ${ty}`;
-    }
-    path.setAttribute("d", d);
-    path.setAttribute("class", "graph-edge");
+  graph.hidden = !groups.length;
+  graph.style.width = `${layout.width}px`;
+  graph.style.height = `${layout.height}px`;
+  graph.style.setProperty("--card-width", `${layout.card}px`);
+  keyed($("graph-nodes"), layout.nodes, ({ id }) => id, createNode, (node, { id, x, y }) => {
+    node.style.left = `${x}px`;
+    node.style.top = `${y}px`;
+    updateNode(node, state.byId.get(id), { selected: id === selected?.id, kinds: kinds.get(id), outside: !isMatch.has(id) });
+  });
+  drawLines(layout);
+  $("loose").hidden = !loose.length;
+  setText($("loose-title"), isFiltered() ? "No connections to other matches" : "Not connected");
+  keyed($("loose-nodes"), loose, ({ id }) => id, createNode, (node, record) => updateNode(node, record, {}));
+  trace(tracedId());
+  if (selected) renderPane(reader, selected.id);
+  else reader.id = null;
+  // The new height can add or remove the page's scrollbar, which changes the width.
+  if (!repeated && $("graph-scroll").clientWidth !== state.mapWidth) renderMap(found, selected, true);
+}
+/** The card whose lines are highlighted: the one with keyboard focus, or the one under the pointer. */
+function tracedId() {
+  return (document.querySelector(".graph-node:focus-visible") || document.querySelector(".graph-node:hover"))?.dataset.id;
+}
+function createNode({ id }) {
+  const node = button("graph-node", "", () => selectDecision(id));
+  node.dataset.id = id;
+  node.addEventListener("pointerenter", () => trace(tracedId()));
+  node.addEventListener("pointerleave", () => trace(tracedId()));
+  node.addEventListener("focus", () => { if (node.matches(":focus-visible")) trace(id); });
+  node.addEventListener("blur", () => trace(null));
+  return node;
+}
+function updateNode(node, record, { selected, kinds, outside }) {
+  const caption = [kinds && capitalize(kinds.join(", ")), outside && "Outside filters"].filter(Boolean).join(" · ");
+  const links = linksOf(record.id).length;
+  node.setAttribute("aria-pressed", String(!!selected));
+  patch(node, JSON.stringify([record.title, record.status, record.date, caption, links]), () => {
+    node.setAttribute("aria-label", `${record.title}, ${record.status}, ${caption || count(links, "connection")}. Read decision.`);
+    node.title = record.title;
+    const top = element("span", "node-top");
+    top.append(badge(record.status), element("span", "node-date", record.dateLabel));
+    return [top, element("strong", "", record.title), ...(caption ? [element("span", "node-caption", caption)] : [])];
+  });
+}
+function drawLines({ lines, width, height }) {
+  $("graph-lines").setAttribute("width", String(width));
+  $("graph-lines").setAttribute("height", String(height));
+  mapLines = new Map();
+  $("graph-paths").replaceChildren(...lines.map(({ edge, points, arrow }) => {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", linePath(points));
+    path.setAttribute("class", `graph-edge ${edge.relation}`);
     path.dataset.from = edge.from;
     path.dataset.to = edge.to;
-    path.setAttribute("fill", "none");
-    path.style.stroke = `var(--edge-${edge.relation})`;
-    if (edge.relation !== "related_to") path.setAttribute("marker-end", `url(#arrow-${edge.relation})`);
-    if (edge.relation !== "supersedes") path.setAttribute("stroke-dasharray", edge.relation === "depends_on" ? "6 4" : "2 4");
-    svg.append(path);
-  }
-  graph.append(svg);
-  for (const record of records) {
-    const position = positions.get(record.id);
-    const node = button("graph-node", "", () => selectDecision(record.id));
-    node.dataset.id = record.id;
-    node.style.left = `${position.x}px`;
-    node.style.top = `${position.y}px`;
-    node.setAttribute("aria-pressed", String(record.id === state.focused));
-    const count = relationships(record.id).length;
-    node.setAttribute("aria-label", `${record.title}, ${record.status}, ${count} ${count === 1 ? "connection" : "connections"}. Explore connections.`);
-    const direction = selected && record.id !== selected.id ? [...new Set(links.filter((link) => link.id === record.id).map((link) => link.kind))].join(" · ") : `${count} ${count === 1 ? "connection" : "connections"} ↗`;
-    node.title = record.title;
-    node.append(badge(record.status), element("strong", "", record.title), element("span", "node-caption", `${direction}${!matchIds.has(record.id) ? " · Outside filters" : ""}`));
-    node.addEventListener("pointerenter", () => {
-      const focused = document.activeElement;
-      highlightConnections(focused.matches(".graph-node:focus-visible") ? focused.dataset.id : record.id);
-    });
-    node.addEventListener("pointerleave", () => highlightConnections(graph.contains(document.activeElement) ? document.activeElement.dataset.id : state.focused));
-    node.addEventListener("focus", () => highlightConnections(record.id));
-    node.addEventListener("blur", () => highlightConnections(state.focused));
-    graph.append(node);
-  }
-  highlightConnections(state.focused);
+    if (edge.relation !== "related_to") path.setAttribute(`marker-${arrow}`, `url(#arrow-${edge.relation})`);
+    for (const id of [edge.from, edge.to]) { if (mapLines.has(id)) mapLines.get(id).push(path); else mapLines.set(id, [path]); }
+    return path;
+  }));
 }
-function appendInline(node, text) {
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[([^\]]+)\]\(([^\s)]+)\))/g;
-  let offset = 0;
-  for (const match of text.matchAll(pattern)) {
-    node.append(document.createTextNode(text.slice(offset, match.index)));
-    if (match[0].startsWith("`")) node.append(element("code", "", match[0].slice(1, -1)));
-    else if (match[0].startsWith("**")) node.append(element("strong", "", match[0].slice(2, -2)));
-    else {
-      let url;
-      try { url = new URL(match[3]); } catch { /* Local and malformed links remain text. */ }
-      if (url && ["https:", "http:"].includes(url.protocol)) {
-        const link = element("a", "", match[2]);
-        link.href = url.href;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        node.append(link);
-      } else node.append(document.createTextNode(match[0]));
-    }
-    offset = match.index + match[0].length;
+/** Highlight one decision with its lines and neighbors. One class dims the rest. */
+function trace(id) {
+  for (const node of traced) node.classList.remove("is-highlighted", "is-neighbor", "is-connected");
+  traced = [];
+  // All lines of the selected decision are visible anyway.
+  const lines = (id && id !== state.route.map && mapLines.get(id)) || [];
+  $("graph-workspace").classList.toggle("is-tracing", !!lines.length);
+  if (!lines.length) return;
+  const mark = (node, name) => { if (node) { node.classList.add(name); traced.push(node); } };
+  mark(mapNode(id), "is-highlighted");
+  for (const line of lines) {
+    mark(line, "is-connected");
+    mark(mapNode(line.dataset.from === id ? line.dataset.to : line.dataset.from), "is-neighbor");
   }
-  node.append(document.createTextNode(text.slice(offset)));
 }
-function markdown(body) {
-  const container = element("div", "markdown");
-  let paragraph = [], code = null, list = null;
-  const flush = () => {
-    if (paragraph.length) {
-      const p = element("p");
-      appendInline(p, paragraph.join(" "));
-      container.append(p);
-      paragraph = [];
-    }
-    list = null;
-  };
-  for (const line of body.split(/\r?\n/)) {
-    if (/^\s*```/.test(line)) {
-      flush();
-      if (code === null) code = []; else {
-        const pre = element("pre");
-        pre.append(element("code", "", code.join("\n")));
-        container.append(pre);
-        code = null;
-      }
-      continue;
-    }
-    if (code !== null) { code.push(line); continue; }
-    if (!line.trim()) { flush(); continue; }
-    const heading = line.match(/^(#{1,6})\s+(.+)$/);
-    const item = line.match(/^\s*(?:([-*+])|\d+\.)\s+(.+)$/);
-    if (heading) {
-      flush();
-      const h = element(`h${Math.min(heading[1].length + 1, 6)}`);
-      appendInline(h, heading[2]);
-      container.append(h);
-    } else if (item) {
-      if (paragraph.length) flush();
-      const type = item[1] ? "ul" : "ol";
-      if (!list || list.tagName.toLowerCase() !== type) { list = element(type); container.append(list); }
-      const li = element("li");
-      appendInline(li, item[2]);
-      list.append(li);
-    } else if (/^>\s?/.test(line)) {
-      flush();
-      const quote = element("blockquote");
-      appendInline(quote, line.replace(/^>\s?/, ""));
-      container.append(quote);
-    } else { list = null; paragraph.push(line); }
-  }
-  flush();
-  if (code !== null) { const pre = element("pre"); pre.append(element("code", "", code.join("\n"))); container.append(pre); }
-  return container;
+
+// --- Reading a record --------------------------------------------------------
+
+function createPane(root, scroller, head, follow) {
+  const part = (name) => root.querySelector(`[data-part="${name}"]`);
+  return { id: null, root, scroller, head, follow, parts: { head: part("head"), body: part("body"), links: part("links"), suggestions: part("suggestions") } };
 }
-function relationships(id) {
-  const result = [];
-  for (const edge of state.graph.edges) {
-    if (edge.from === id) result.push({ kind: edge.relation.replaceAll("_", " "), id: edge.to });
-    else if (edge.to === id) result.push({ kind: ({ supersedes: "superseded by", depends_on: "required by", related_to: "related to" })[edge.relation], id: edge.from });
-  }
-  return result;
-}
-function openRecord(id, updateHash = true) {
-  const record = state.graph.decisions[id];
-  if (!record) return;
-  state.selected = id;
-  if (updateHash && location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);
-  const content = $("detail-content");
-  content.replaceChildren();
-  const meta = element("div", "detail-meta");
-  meta.append(badge(record.status), element("span", "", dateLabel(record.date)));
-  const title = element("h2", "", record.title);
+const reader = createPane($("graph-selection"), $("graph-selection"), (record) => {
+  const top = element("div", "reader-top");
+  top.append(badge(record.status), button("primary-button", "Open full record", () => openRecord(record.id), "open"));
+  return [top, element("h2", "reader-title", record.title), element("p", "reader-source", `${record.dateLabel} · ${record.file}`)];
+}, selectDecision);
+const dialog = createPane($("detail"), $("detail"), (record) => {
+  const top = element("div", "reader-top");
+  top.append(badge(record.status), element("span", "muted", record.dateLabel));
+  const title = element("h2", "reader-title", record.title);
   title.id = "detail-title";
+  title.tabIndex = -1;
   const tags = element("div", "detail-tags");
   tags.append(...record.tags.map((tag) => element("span", "tag", tag)));
   const identity = element("div", "identity");
-  const identityRow = element("div");
-  const copy = button("", "Copy ID", async () => {
-    try { await navigator.clipboard.writeText(record.id); copy.textContent = "Copied"; }
-    catch { copy.textContent = "Select ID to copy"; }
+  identity.append(element("code", "", record.id), copyButton("Copy ID", record.id), element("span", "identity-file", record.file));
+  return [top, title, tags, identity];
+}, openRecord);
+
+function renderPane(pane, id) {
+  const record = state.byId.get(id);
+  const changed = pane.id !== id;
+  pane.id = id;
+  const { valid } = state;
+  patch(pane.parts.head, JSON.stringify([id, record.title, record.status, record.date, record.file, record.tags, valid]), () => {
+    const nodes = pane.head(record);
+    if (!valid) nodes.push(element("p", "detail-warning", "This collection has problems. Check them before you rely on this record’s status or connections."));
+    return nodes;
   });
-  identityRow.append(element("code", "", record.id), copy);
-  identity.append(identityRow, element("p", "", record.file));
-  content.append(meta, title, tags, identity);
-  if (!state.valid) content.append(element("p", "detail-warning", "This collection has validation findings. Review them before relying on lifecycle or replacement relationships."));
-  content.append(markdown(record.body));
-  const relations = element("section", "detail-section");
-  relations.append(element("h3", "", "Connected decisions"));
-  const links = relationships(id);
-  if (!links.length) relations.append(element("p", "", "No explicit relationships yet. Add decision IDs to the relationship fields in this record’s metadata."));
-  for (const link of links) {
-    const target = state.graph.decisions[link.id];
-    const node = button("relation", "", () => openRecord(link.id));
-    node.disabled = !target;
-    node.append(element("span", "relation-kind", link.kind), element("span", "relation-title", target ? target.title : `Missing: ${link.id}`));
-    relations.append(node);
-  }
-  content.append(relations);
-  const suggestions = element("section", "detail-section");
-  suggestions.id = "suggestions";
-  suggestions.append(element("h3", "", "Worth a look"), element("p", "", "Looking for other relevant decisions…"));
-  content.append(suggestions);
-  void loadSuggestions(id);
-  if (!$("detail").open) $("detail").showModal();
-  $("detail").scrollTop = 0;
-}
-async function loadSuggestions(id) {
-  const request = ++suggestionRequest;
-  try {
-    const response = await fetch(`/api/suggest?id=${encodeURIComponent(id)}`, { cache: "no-store" });
-    const envelope = await response.json();
-    if (request !== suggestionRequest || state.selected !== id) return;
-    const section = $("suggestions");
-    if (!response.ok || !envelope.ok) { section.remove(); return; }
-    const suggestions = envelope.data.suggestions || [];
-    section.replaceChildren(element("h3", "", "Worth a look"), element("p", "", "Suggestions from shared topics and wording. These are hints to review, not recorded relationships."));
-    if (!suggestions.length) section.append(element("p", "", "No additional matches in this collection."));
-    for (const suggestion of suggestions.slice(0, 5)) {
-      const targetId = suggestion.id || suggestion.decision?.id;
-      const target = state.graph.decisions[targetId];
-      if (!target) continue;
-      const node = button("relation suggestion", "", () => openRecord(targetId));
-      const text = element("span", "relation-title", target.title);
-      const reason = suggestion.reasons;
-      if (Array.isArray(reason) && reason.every((item) => typeof item === "string")) text.append(element("small", "suggestion-hint", reason.join(" · ")));
-      node.append(badge(target.status), text);
+  const inside = new Set(matches().map((match) => match.id));
+  const links = linksOf(id).map((link) => ({ ...link, title: state.byId.get(link.id)?.title, outside: !inside.has(link.id) }));
+  patch(pane.parts.links, JSON.stringify([id, links.map((link) => [link.kind, link.id, link.title, link.outside])]), () => {
+    const section = element("section", "detail-section");
+    section.append(element("h3", "", "Connected decisions"));
+    if (!links.length) section.append(element("p", "muted", "No connections yet. Add decision IDs to the relationship fields in this record’s metadata."));
+    for (const link of links) {
+      const node = button("relation", "", () => pane.follow(link.id), `${link.kind} ${link.id}`);
+      node.disabled = !link.title;
+      node.append(element("span", "relation-kind", capitalize(link.kind)), element("span", "relation-title", link.title || `Missing: ${link.id}`));
+      if (link.title && link.outside) node.append(element("span", "context-label", "Outside filters"));
       section.append(node);
     }
+    return [section];
+  });
+  void loadContent(pane, changed);
+  if (pane.parts.suggestions) void loadSuggestions(pane, changed);
+  if (changed) pane.scroller.scrollTop = 0;
+  return changed;
+}
+
+const contents = new Map(); // The latest /api/record answers, with their version and request number.
+const contentLimit = 50;
+let requests = 0; // Numbers the requests, because a later one may be answered first.
+function remember(id, answer) {
+  if (contents.get(id)?.request > answer.request || !state.byId.has(id)) return;
+  contents.delete(id);
+  contents.set(id, answer);
+  if (contents.size > contentLimit) contents.delete(contents.keys().next().value);
+}
+async function loadContent(pane, changed, retry = false) {
+  const { id } = pane;
+  const cached = contents.get(id);
+  pane.failed = false;
+  const showContent = (text) => {
+    pane.shown = id;
+    const updated = patch(pane.parts.body, `${id} ${text}`, () => {
+      const nodes = JSON.parse(text).data.content;
+      return nodes.length ? renderNodes(nodes, pane.follow) : [element("p", "muted", "This record has no written reasoning yet.")];
+    });
+    if (updated) markScrollable(pane.parts.body);
+  };
+  if (cached) showContent(cached.text);
+  else if (changed) {
+    pane.shown = null;
+    patch(pane.parts.body, `${id} loading`, () => [element("p", "muted", "Loading…")]);
+  }
+  if (cached?.version === version) return;
+  const requested = version, request = pane.contentRequest = ++requests;
+  const outdated = () => pane.id !== id || pane.contentRequest !== request;
+  const fail = (reason) => {
+    pane.failed = true;
+    if (pane.shown !== id) patch(pane.parts.body, `${id} failed ${reason}`, () => [element("p", "", "This record could not be loaded."), element("p", "muted", reason)]);
+  };
+  try {
+    const response = await fetch(`/api/record?id=${encodeURIComponent(id)}`, { cache: "no-store" });
+    const text = await response.text();
+    if (!response.ok) {
+      if (outdated()) return;
+      fail(response.status === 404 ? "Its file may have been removed, or vrdx could not read it." : JSON.parse(text).error.message);
+      // The collection has changed since the page read it.
+      if (!retry) refreshAgain();
+      return;
+    }
+    remember(id, { text, version: requested, request });
+    if (pane.id === id) keepFocus(() => showContent((contents.get(id) || { text }).text), () => pane.scroller);
   } catch {
-    if (request === suggestionRequest && state.selected === id) $("suggestions")?.remove();
+    if (outdated()) return;
+    fail("Check that vrdx dashboard is still running in your terminal.");
+    setConnection(false);
   }
 }
+async function loadSuggestions(pane, changed) {
+  const { id } = pane;
+  if (!changed && pane.suggested === version) return;
+  pane.suggested = version;
+  const request = pane.suggestionRequest = ++requests;
+  if (changed) patch(pane.parts.suggestions, "", () => []);
+  try {
+    const response = await fetch(`/api/suggest?id=${encodeURIComponent(id)}`, { cache: "no-store" });
+    const text = await response.text();
+    if (pane.id !== id || pane.suggestionRequest !== request) return;
+    if (!response.ok) pane.suggested = null;
+    const suggestions = response.ok ? JSON.parse(text).data.suggestions.slice(0, 5).filter((suggestion) => state.byId.has(suggestion.decision.id)) : [];
+    keepFocus(() => patch(pane.parts.suggestions, JSON.stringify([id, suggestions]), () => {
+      if (!suggestions.length) return [];
+      const section = element("section", "detail-section");
+      section.append(element("h3", "", "Possibly related"), element("p", "muted", "These records share topics or words. vrdx has not recorded a relationship."));
+      for (const suggestion of suggestions) {
+        const target = state.byId.get(suggestion.decision.id);
+        const node = button("relation", "", () => pane.follow(target.id), `suggestion ${target.id}`);
+        const title = element("span", "relation-title", target.title);
+        if (Array.isArray(suggestion.reasons)) title.append(element("small", "", suggestion.reasons.join(" · ")));
+        node.append(badge(target.status), title);
+        section.append(node);
+      }
+      return [section];
+    }), () => pane.scroller);
+  } catch { /* Suggestions are optional. The next refresh reports a stopped server. */ }
+}
+function renderDialog() {
+  const { record } = state.route;
+  const node = $("detail");
+  if (!state.byId.has(record)) {
+    dialog.id = null;
+    if (node.open) node.close();
+    return;
+  }
+  const wasOpen = node.open;
+  const changed = renderPane(dialog, record);
+  if (!wasOpen) { node.showModal(); node.scrollTop = 0; markScrollable(dialog.parts.body); }
+  else if (changed) $("detail-title").focus({ preventScroll: true });
+}
+
+/** Build DOM nodes from the tree that /api/record returns. */
+function renderNodes(nodes, follow) {
+  return nodes.map((node) => typeof node === "string" ? document.createTextNode(node) : renderNode(node, follow));
+}
+function renderNode(node, follow) {
+  const children = renderNodes(node.c || [], follow);
+  const wrap = (tag, className) => { const parent = element(tag, className); parent.append(...children); return parent; };
+  switch (node.t) {
+    case "p": case "ul": case "li": case "em": case "strong": case "del": case "code": case "br": case "hr": case "tr": return wrap(node.t);
+    case "ol": { const list = wrap("ol"); if (node.start !== 1) list.start = node.start; return list; }
+    case "h": return wrap(`h${Math.min(node.level + 1, 6)}`);
+    case "quote": return wrap("blockquote");
+    case "html": return wrap("p", "raw-html");
+    case "pre": { const pre = element("pre"); pre.append(wrap("code")); return pre; }
+    case "task": {
+      const box = element("span", node.done ? "task is-done" : "task");
+      box.setAttribute("role", "img");
+      box.setAttribute("aria-label", node.done ? "Done:" : "Open:");
+      return box;
+    }
+    case "table": return renderTable(node, follow);
+    case "a": case "img": return renderLink(node, children, follow);
+    default: return wrap("span");
+  }
+}
+function renderTable(node, follow) {
+  const table = element("table"), body = element("tbody");
+  for (const row of node.c || []) {
+    const line = element("tr");
+    (row.c || []).forEach((cell, index) => {
+      const box = element(row.t === "thead" ? "th" : "td");
+      if (node.align[index]) box.style.textAlign = node.align[index];
+      box.append(...renderNodes(cell.c || [], follow));
+      line.append(box);
+    });
+    if (row.t === "thead") { const head = element("thead"); head.append(line); table.append(head); } else body.append(line);
+  }
+  table.append(body);
+  const scroller = element("div", "table-scroll");
+  scroller.append(table);
+  return scroller;
+}
+function renderLink(node, children, follow) {
+  const { href, record, target } = node.link || {};
+  const address = href || target || "";
+  if (node.t === "img") children.unshift(document.createTextNode(children.length ? "Image: " : `Image: ${address}`));
+  let url = null;
+  try { if (href) url = new URL(href); } catch { /* Malformed addresses stay text. */ }
+  if (record || (url && ["http:", "https:", "mailto:"].includes(url.protocol))) {
+    const link = element("a", node.t === "img" ? "image-link" : "");
+    link.append(...children);
+    if (record) {
+      link.href = `#${record}`;
+      link.addEventListener("click", (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        follow(record);
+      });
+    } else {
+      link.href = url.href;
+      link.rel = "noopener noreferrer";
+      if (url.protocol !== "mailto:") link.target = "_blank";
+    }
+    return link;
+  }
+  const text = element("span");
+  text.append(...children);
+  if (address && !text.textContent.includes(address)) text.append(" (", element("span", "link-target", address), ")");
+  return text;
+}
+/** Wide code and tables scroll on their own, so the keyboard must reach them. */
+function markScrollable(container) {
+  for (const node of container.querySelectorAll("pre, .table-scroll")) {
+    if (node.scrollWidth > node.clientWidth) { node.tabIndex = 0; node.setAttribute("role", "group"); node.setAttribute("aria-label", node.tagName === "PRE" ? "Code" : "Table"); }
+    else for (const name of ["tabindex", "role", "aria-label"]) node.removeAttribute(name);
+  }
+}
+
+// --- Collection state --------------------------------------------------------
+
 function renderNotice() {
-  const findings = state.graph.findings || [];
-  const notice = $("notice");
-  notice.hidden = state.valid;
-  notice.replaceChildren();
-  if (state.valid) return;
-  notice.append(element("strong", "", "This collection needs a little attention."), document.createTextNode("Records are shown for inspection. Resolve validation findings before relying on accepted decisions or replacement chains."));
-  const list = element("ul");
-  for (const finding of findings) list.append(element("li", "", `${finding.file || "Collection"}: ${finding.message} (${finding.code})`));
-  notice.append(list);
+  $("notice").hidden = state.valid;
+  patch($("notice"), JSON.stringify(state.findings), () => {
+    if (state.valid) return [];
+    const shown = new Set(state.records.map((record) => record.file));
+    const hidden = (duplicate) => new Set(state.findings.filter((finding) => finding.file && !shown.has(finding.file) && (finding.code === "duplicate_id") === duplicate).map((finding) => finding.file)).size;
+    const unread = hidden(false), repeated = hidden(true);
+    const lead = [
+      unread && `${count(unread, "file")} could not be read and ${unread === 1 ? "is" : "are"} not shown.`,
+      repeated && `${count(repeated, "file")} ${repeated === 1 ? "repeats" : "repeat"} an existing ID and ${repeated === 1 ? "is" : "are"} not shown.`,
+    ].filter(Boolean).join(" ") || `This collection has ${count(state.findings.length, "problem")}.`;
+    const details = element("details");
+    details.open = state.findings.length <= 3;
+    const list = element("ul");
+    list.append(...state.findings.map((finding) => {
+      const item = element("li");
+      item.append(element("code", "finding-file", finding.file || "Collection"), element(finding.message.trim().includes("\n") ? "pre" : "p", "finding-message", finding.message.trim()), element("p", "finding-hint", finding.hint));
+      return item;
+    }));
+    details.append(element("summary", "", count(state.findings.length, "problem")), list);
+    return [element("strong", "", lead), element("p", "", "Until this is fixed, do not rely on accepted decisions or replacements in this view."), details];
+  });
+}
+function setConnection(online, error) {
+  document.documentElement.classList.toggle("is-offline", !online);
+  $("connection").hidden = online;
+  setText($("sync-status"), online ? `Synced ${timeFormat.format(new Date())}` : error ? "Not up to date" : "Not responding");
+  patch($("connection"), online ? "" : JSON.stringify(error || "stopped"), () => online ? [] : [
+    element("strong", "", error ? "vrdx could not read this collection" : "The dashboard is not responding"),
+    element("p", "", error ? `${error.message} ${error.hint || ""}` : "Check that vrdx dashboard is still running in your terminal."),
+    ...(state.loaded ? [element("p", "", "This page shows the last version it read.")] : []),
+  ]);
+  if (!online && !state.loaded) setText($("result-count"), "Collection unavailable");
+}
+let snapshot = "";
+let loading = false;
+let again = false;
+/** Refresh now, or once more when the running refresh may have read older files. */
+function refreshAgain() {
+  if (loading) again = true; else void refresh();
 }
 async function refresh() {
   if (loading) return;
   loading = true;
-  $("refresh").disabled = true;
+  $("refresh").setAttribute("aria-busy", "true");
   try {
     const response = await fetch("/api/graph", { cache: "no-store" });
-    const envelope = await response.json();
-    if (!response.ok || !envelope.ok) throw new Error(envelope.error?.message || "The collection could not be read.");
-    const next = JSON.stringify(envelope.data);
-    if (next !== snapshot) {
-      snapshot = next;
-      state.graph = envelope.data.graph;
-      state.valid = envelope.data.valid;
-      state.loaded = true;
-      renderFilters();
-      renderCollection();
-      const selected = state.selected || location.hash.slice(1);
-      if (selected && state.graph.decisions[selected]) openRecord(selected, false);
-      else if (state.selected) $("detail").close();
+    const text = await response.text();
+    if (text !== snapshot) {
+      const envelope = JSON.parse(text);
+      if (!envelope.ok) { setConnection(false, envelope.error); return; }
+      const first = !state.loaded;
+      snapshot = text;
+      version++;
+      ingest(envelope.data);
+      if (first) state.route = readRoute();
+      keepFocus(() => { renderNotice(); renderFilters(); render(); }, () => $("main"));
     }
-    renderNotice();
-    $("sync-status").textContent = `Synced ${new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }).format(new Date())}`;
-  } catch (error) {
-    $("sync-status").textContent = "Connection unavailable";
-    $("notice").hidden = false;
-    $("notice").replaceChildren(element("strong", "", state.loaded ? "This view may be out of date." : "We couldn’t read your collection."), document.createTextNode(`${error.message} Check the running dashboard command, then refresh.`));
-    if (!state.loaded) $("result-count").textContent = "Collection unavailable";
+    setConnection(true);
+    for (const pane of [reader, dialog]) if (pane.failed && state.byId.has(pane.id)) {
+      void loadContent(pane, false, true);
+      if (pane.parts.suggestions) void loadSuggestions(pane, false);
+    }
+  } catch {
+    setConnection(false);
   } finally {
     loading = false;
-    $("refresh").disabled = false;
+    $("refresh").removeAttribute("aria-busy");
+    if (again) { again = false; void refresh(); }
   }
 }
-$("search").addEventListener("input", (event) => { state.query = event.target.value; state.focused = null; renderCollection(); });
-$("clear-tags").addEventListener("click", () => { state.tags.clear(); state.focused = null; renderFilters(); renderCollection(); });
-$("cards-view").addEventListener("click", () => { state.view = "cards"; renderCollection(); });
-$("graph-view").addEventListener("click", () => { state.view = "graph"; renderCollection(); });
-$("clear-selection").addEventListener("click", () => selectDecision(null));
+
+// --- Events ------------------------------------------------------------------
+
+// Safari does not focus a clicked button. Without this, closing a record or
+// filtering would have no control to return to.
+document.addEventListener("click", (event) => {
+  const control = event.target.closest?.("button");
+  if (control && control !== document.activeElement) control.focus({ preventScroll: true });
+}, { capture: true });
+$("skip").addEventListener("click", (event) => { event.preventDefault(); $("main").focus(); });
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => filter(() => { state.query = $("search").value; }), 120);
+});
+$("clear-tags").addEventListener("click", () => filter(() => state.tags.clear(), () => $("tag-filters").firstElementChild || $("search")));
+$("cards-view").addEventListener("click", () => go({ view: "records" }));
+$("graph-view").addEventListener("click", () => go({ view: "map" }));
+$("clear-selection").addEventListener("click", () => go({ map: null }));
+$("show-more").addEventListener("click", () => {
+  const list = state.route.view === "records" ? $("records") : state.byId.has(state.route.map) ? $("graph-nodes") : $("graph-workspace");
+  const before = new Set([...list.querySelectorAll("[data-key]")].map((node) => node.dataset.key));
+  if (state.route.view === "map" && state.byId.has(state.route.map)) state.neighborLimit += pageSize; else state.limit += pageSize;
+  keepFocus(render, () => [...list.querySelectorAll("[data-key]")].find((node) => !before.has(node.dataset.key)));
+});
 $("refresh").addEventListener("click", refresh);
-$("close-detail").addEventListener("click", () => $("detail").close());
-$("detail").addEventListener("close", () => { state.selected = null; suggestionRequest++; history.replaceState(null, "", location.pathname + location.search); });
-$("detail").addEventListener("click", (event) => { if (event.target === $("detail") && event.clientX < $("detail").getBoundingClientRect().left) $("detail").close(); });
-window.addEventListener("popstate", () => { const id = location.hash.slice(1); if (state.graph.decisions[id]) openRecord(id, false); else $("detail").close(); });
+$("close-detail").addEventListener("click", () => go({ record: null }));
+// Escape updates the page before the browser closes the dialog. The close event
+// arrives late: another key may come first, or the dialog may be open again.
+$("detail").addEventListener("cancel", (event) => { if (event.target === $("detail")) go({ record: null }); });
+$("detail").addEventListener("close", () => { if (!$("detail").open && state.byId.has(state.route.record)) go({ record: null }); });
+$("detail").addEventListener("click", (event) => { if (event.target === $("detail") && event.clientX < $("detail").getBoundingClientRect().left) go({ record: null }); });
+history.scrollRestoration = "manual";
+window.addEventListener("popstate", () => show(readRoute()));
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !$("detail").open && state.focused) selectDecision(null);
-  if (event.key === "/" && !event.ctrlKey && !event.metaKey && !$("detail").open && !["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) { event.preventDefault(); $("search").focus(); } });
-window.addEventListener("resize", () => { if (state.view === "graph") renderGraph(filtered()); });
+  const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(event.target.tagName);
+  if ($("detail").open || typing || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === "Escape" && state.route.map) go({ map: null });
+  if (event.key === "/") { event.preventDefault(); $("search").focus(); }
+});
+let resizeTimer = 0;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    for (const pane of [reader, dialog]) markScrollable(pane.parts.body);
+    // A phone's address bar changes only the height. The map does not depend on it.
+    if (state.loaded && !$("graph-panel").hidden && $("graph-scroll").clientWidth !== state.mapWidth) keepFocus(render);
+  }, 120);
+});
 setInterval(() => { if (!document.hidden) void refresh(); }, 10000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(); });
-const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
-let theme = "system";
-try { theme = localStorage.getItem("vrdx-theme") || "system"; } catch { /* Appearance still works without storage. */ }
-if (!["system", "light", "dark"].includes(theme)) theme = "system";
-function applyTheme() {
-  document.documentElement.dataset.theme = theme === "system" ? (systemTheme.matches ? "dark" : "light") : theme;
-  $("theme").value = theme;
-}
-$("theme").addEventListener("change", (event) => {
-  theme = event.target.value;
-  try { localStorage.setItem("vrdx-theme", theme); } catch { /* Session-only preference. */ }
-  applyTheme();
-});
-systemTheme.addEventListener("change", applyTheme);
-applyTheme();
 void refresh();

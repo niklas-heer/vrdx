@@ -11,7 +11,23 @@ rustPlatform.buildRustPackage {
   pname = manifest.name;
   inherit (manifest) version;
 
-  src = lib.cleanSource ../.;
+  # Only what the build reads, so website or media changes do not rebuild vrdx.
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../Cargo.toml
+      ../Cargo.lock
+      ../src
+      ../tests
+      ../web
+      ../docs
+      ../.agents/skills/vrdx
+      ../assets/logo.svg
+      ../README.md
+      ../mise.toml
+      ../rust-toolchain.toml
+    ];
+  };
 
   cargoLock.lockFile = ../Cargo.lock;
 

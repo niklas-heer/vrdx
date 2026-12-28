@@ -1,0 +1,156 @@
+<section class="hero">
+  <div class="wrap">
+    <div class="intro">
+      <h1>Keep the decision.<br><em>Keep the why.</em></h1>
+      <p>vrdx is a command line tool that saves engineering decisions as Markdown in Git. Browse them in a local dashboard or let your coding agent look them up.</p>
+      <div class="actions">
+        <a class="button" href="#demo">Try the demo <span aria-hidden="true">↓</span></a>
+        <a href="#video"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="currentColor" fill="none" stroke-width="1.6"/><path fill="currentColor" d="M10 7.7V16.3L16.5 12Z"/></svg>Watch video <span>50s</span></a>
+      </div>
+    </div>
+    <div class="terrain">
+      <img src="/atlas.webp" width="1536" height="1024" fetchpriority="high" alt="An open book becomes a mountain range. A green trail forks and climbs toward the pass.">
+      <a href="#demo" class="waypoint redis" data-stop="0"><span>Redis sessions</span></a>
+      <a href="#demo" class="waypoint cookies" data-stop="1"><span>Signed cookies</span></a>
+      <a href="#demo" class="waypoint tokens" data-stop="2"><span>Revocable sessions</span></a>
+    </div>
+  </div>
+</section>
+<section class="wrap" id="demo" aria-labelledby="demo-title">
+  <h2 id="demo-title">Why did we leave Redis?</h2>
+  <p>After two outages, the team behind this sample API switched to signed cookies. Follow the decision to see what replaced them.</p>
+  <noscript>{{records}}</noscript>
+  <div class="workspace js">
+    <div class="map-column" id="map">
+      <div class="toolbar">
+        <button id="filters-toggle" aria-expanded="false" aria-controls="filters">
+          <svg width="17" height="17" viewBox="0 0 18 18" stroke="currentColor" fill="none" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l5 5"/></svg>
+          <span id="filter-label">Search &amp; filter</span>
+        </button>
+        <button id="reset-demo">↺ Reset</button>
+      </div>
+      <div id="filters" hidden>
+        <input id="search" type="search" autocomplete="off" placeholder="Search decisions" aria-label="Search decisions">
+        <div id="status-filters" role="group" aria-label="Filter by status"></div>
+        <div id="tag-filters" role="group" aria-label="Filter by topic"></div>
+        <button id="clear-filters" hidden>Clear filters</button>
+      </div>
+      <div id="map-canvas" tabindex="0" role="region" aria-label="Decision map" aria-describedby="map-keys-help">
+        <div class="legend">
+          <span>Replaces</span><span>Depends on</span><span>Related to</span>
+        </div>
+        <div id="graph"></div>
+        <div id="graph-empty" hidden>No matches. <button id="empty-clear">Clear filters</button></div>
+      </div>
+      <p id="map-keys-help"><kbd>j</kbd> <kbd>k</kbd> Move <kbd>f</kbd> Follow <kbd>s</kbd> Source <kbd>/</kbd> Search</p>
+    </div>
+    <div class="inspector">
+      <div class="toolbar">
+        <div role="tablist" aria-label="Decision view">
+          <button id="tab-decision" role="tab" aria-selected="true" aria-controls="panel-decision">Decision</button>
+          <button id="tab-source" role="tab" aria-selected="false" aria-controls="panel-source">Source .md</button>
+        </div>
+        <div id="inspector-badge-row"></div>
+      </div>
+      <div class="reader">
+        <h3 tabindex="-1" id="inspector-title"></h3>
+        <div id="panel-decision" role="tabpanel" aria-labelledby="tab-decision">
+          <div id="chain-actions"></div>
+          <div id="inspector-body"></div>
+          <div id="inspector-relations"></div>
+        </div>
+        <div id="panel-source" role="tabpanel" aria-labelledby="tab-source" hidden>
+          <p id="source-path"></p>
+          <pre id="source-code"></pre>
+        </div>
+        <a class="to-map" href="#map">All decisions ↓</a>
+      </div>
+    </div>
+    <p id="demo-status" class="sr" role="status"></p>
+  </div>
+</section>
+<section class="agents">
+  <div class="wrap">
+    <div>
+      <h2>Give your agent the same history.</h2>
+      <p>Run <code>vrdx init</code> in your repository to install the agent skill. Before changing session handling, your agent can ask which decisions still apply.</p>
+      <p><code>vrdx context --json</code> returns the reasoning, source files and replacement history. Here, <code>jq</code> selects the current session policy.</p>
+      <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/ai-guide.md" data-count="github">Read the agent guide ↗</a>
+    </div>
+    <div class="terminal">
+      <pre><span>$</span> vrdx init
+<span>$</span> vrdx context "sessions" <span class="pipe">--json |</span>
+  jq '.data.decisions[] |
+    select(.applies and
+      (<span class="pipe">.tags |</span> <span class="pipe">index("sessions"))) |</span>
+    {title, status, applies}'</pre>
+      <pre id="output">{
+  "title": <span>"Split short-lived tokens and revocable sessions"</span>,
+  "status": <span>"accepted"</span>,
+  "applies": <b>true</b>
+}</pre>
+    </div>
+  </div>
+</section>
+<section id="video" class="wrap">
+  <div>
+    <h2>vrdx in <em>50 seconds</em></h2>
+    <p>See how a Markdown file becomes a point on your local decision map.</p>
+    <details>
+      <summary>Read the video description</summary>
+      <p>The team can’t remember whether they still use Redis. A Markdown record explains why signed cookies replaced it after two outages. The file links to the old decision by ID.</p>
+      <p>In the terminal, <code>vrdx chain</code> follows that link and <code>vrdx context</code> shows which choice applies. The dashboard draws the connection and displays the reason beside it.</p>
+      <p><code>vrdx init</code> installs the agent skill. An agent can then read those files and draft a new record from JSON. The video ends with the Homebrew install command.</p>
+    </details>
+    <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/format.md" data-count="github">Read the file format ↗</a>
+  </div>
+  <video id="promo-video" controls preload="none" playsinline poster="/promo-poster.webp" width="1920" height="1080" aria-label="A 50-second tour of vrdx">
+    <source src="/promo.mp4" type="video/mp4">
+    <a href="/promo.mp4">Download the video</a>
+  </video>
+</section>
+<section class="wrap" id="install">
+  <div>
+    <h2>Install vrdx</h2>
+    <p>One Rust binary for macOS and Linux. You can work offline without an account or a database.</p>
+    <a href="/changelog#v{{version}}">What changed in v{{version}} →</a>
+  </div>
+  <div>
+    <details open>
+      <summary>Homebrew</summary>
+      <p>For macOS 15 or newer and Linux with glibc 2.28 or newer.</p>
+      <div class="command"><pre>brew install niklas-heer/tap/vrdx</pre><button class="js" data-copy>Copy</button></div>
+    </details>
+    <details>
+      <summary>Arch Linux and Omarchy</summary>
+      <p>Packages support <code>x86_64</code> only. Add the signed <a data-count="github" href="https://github.com/niklas-heer/arch-repo">[nheer] repository</a> first. Use this command on Arch Linux.</p>
+      <div class="command"><pre>sudo pacman -S vrdx</pre><button class="js" data-copy>Copy</button></div>
+      <p>Use this one on Omarchy.</p>
+      <div class="command"><pre>omarchy pkg add vrdx</pre><button class="js" data-copy>Copy</button></div>
+    </details>
+    <details>
+      <summary>Nix flakes</summary>
+      <p>Build from the main branch on Linux or Apple Silicon macOS.</p>
+      <div class="command"><pre>nix profile add github:niklas-heer/vrdx</pre><button class="js" data-copy>Copy</button></div>
+    </details>
+    <details>
+      <summary>Release archives</summary>
+      <p>Download your archive and SHA256SUMS from <a data-count="install" href="https://github.com/niklas-heer/vrdx/releases/tag/v{{version}}">GitHub Releases ↗</a>. With the GitHub CLI you can download all archives and checksums together.</p>
+      <div class="command"><pre>gh release download v{{version}} --repo niklas-heer/vrdx</pre><button class="js" data-copy>Copy</button></div>
+      <p>Check the archive against SHA256SUMS. Extract it and put <code>vrdx</code> on your PATH.</p>
+    </details>
+    <details>
+      <summary>Build from source</summary>
+      <p>Install mise and a C compiler. See the <a data-count="github" href="https://github.com/niklas-heer/vrdx#install">build prerequisites</a>.</p>
+      <div class="command"><pre>git clone https://github.com/niklas-heer/vrdx.git
+cd vrdx
+mise trust
+mise install rust
+mise exec -- cargo install --locked --path .</pre><button class="js" data-copy>Copy</button></div>
+    </details>
+    <p>In your repository, create your first decision and open the dashboard.</p>
+    <div class="command"><pre>vrdx new "Use a local cache"
+vrdx dashboard</pre><button class="js" data-copy>Copy</button></div>
+    <p id="copied" role="status"></p>
+  </div>
+</section>

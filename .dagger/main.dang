@@ -15,7 +15,8 @@ type VrdxCi {
     "!.config",
     "!src",
     "!web",
-    "!assets",
+    "!assets/logo.svg",
+    "!CHANGELOG.md",
     "!docs",
     "!tests",
     "!scripts",
@@ -39,7 +40,7 @@ type VrdxCi {
       .withDirectory("/src", source)
       .withMountedCache("/usr/local/cargo/registry", cacheVolume("vrdx-cargo-registry"))
       .withMountedCache("/usr/local/cargo/git", cacheVolume("vrdx-cargo-git"))
-      .withMountedCache("/src/target", cacheVolume("vrdx-rust-1.97.1-target"), sharing: CacheSharingMode.LOCKED)
+      .withMountedCache("/src/target", cacheVolume("vrdx-rust-target"), sharing: CacheSharingMode.LOCKED)
       .withExec(["mise", "run", "ci-native"])
       .stdout
   }
@@ -57,6 +58,8 @@ type VrdxCi {
       .withFile("mise.lock", source.file("mise.lock"))
       .withFile("rust-toolchain.toml", source.file("rust-toolchain.toml"))
       .withExec(["mise", "install", "rust"])
+      # scripts/build-linux.sh uses these; installing them before the source is copied keeps them cached.
+      .withExec(["mise", "install", "zig@0.16.0", "github:rust-cross/cargo-zigbuild@0.23.4"])
       .withEnvVariable("MISE_AUTO_INSTALL", "false")
       .withDirectory("/src", source)
       .withMountedCache("/usr/local/cargo/registry", cacheVolume("vrdx-cargo-registry"))

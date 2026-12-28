@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{title}}</title>
+    <meta name="description" content="{{description}}">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#f6f5ef" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#131e1a" media="(prefers-color-scheme: dark)">
+    {{canonical}}
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="{{title}}">
+    <meta property="og:description" content="{{description}}">
+    <meta property="og:image" content="https://vrdx.nheer.io/social.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="vrdx. Keep the decision. Keep the why.">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="/logo.svg" type="image/svg+xml">
+    <link rel="preload" as="font" href="/fraunces.woff2" crossorigin>
+    <link rel="preload" as="font" href="/bricolage-grotesque.woff2" crossorigin>
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/site.js" type="module"></script>
+    {{script}}
+  </head>
+  <body data-version="{{version}}" data-page="{{slug}}">
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="mast wrap">
+      <a class="brand" href="/"><img src="/logo.svg" alt="" width="44" height="44">vrdx</a>
+      <a class="version" href="/changelog#v{{version}}" aria-label="Latest release v{{version}}">v{{version}}</a>
+      <nav aria-label="Main">
+        <a href="/#demo">Demo</a>
+        <a href="/#video">Video</a>
+        <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/format.md" data-count="github">Docs</a>
+        <a href="/changelog" {{current}}>Changelog</a>
+        <a href="https://github.com/niklas-heer/vrdx" data-count="github">GitHub ↗</a>
+      </nav>
+      <label class="theme js">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/>
+        </svg>
+        <select id="theme" aria-label="Color theme">
+          <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+        </select>
+      </label>
+      <a class="button" href="/#install">Install <span aria-hidden="true">↓</span></a>
+    </header>
+    <main id="main">{{content}}</main>
+    <footer>
+      <div class="wrap">
+        <div class="credit">
+          <a class="brand" href="/"><img src="/logo.svg" alt="" width="36" height="36">vrdx</a>
+          <span>by <a href="https://nheer.com/">Niklas Heer</a></span>
+          <a href="https://nheer.io/?v=1">More projects ↗</a>
+        </div>
+        <nav aria-label="Footer">
+          <a href="/changelog">Changelog</a>
+          <a href="https://github.com/niklas-heer/vrdx" data-count="github">GitHub</a>
+          <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/format.md" data-count="github">File format</a>
+          <a href="https://github.com/niklas-heer/vrdx/blob/main/docs/ai-guide.md" data-count="github">AI guide</a>
+          <a href="https://github.com/niklas-heer/vrdx/blob/main/LICENSE" data-count="github">MIT license</a>
+          <a href="https://nheer.com/imprint/">Imprint</a>
+        </nav>
+        <p id="privacy">We count daily totals for page views, map interactions, replacement steps, Markdown views, installs, GitHub clicks and video plays. We use no cookies or visitor IDs. Do Not Track and Global Privacy Control turn counting off.</p>
+      </div>
+    </footer>
+  </body>
+</html>

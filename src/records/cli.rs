@@ -2,15 +2,46 @@
 
 use super::ai::{Field, matches};
 use super::{Decision, Error, Graph, Metadata, Status};
-use clap::{Args, Parser, Subcommand};
+use clap::{
+    Args, CommandFactory, FromArgMatches, Parser, Subcommand,
+    builder::{PossibleValue, PossibleValuesParser, StringValueParser, TypedValueParser},
+    parser::ValueSource,
+};
+use clap_complete::Shell;
 use serde_json::{Value, json};
 use std::{
-    ffi::OsString,
-    fs,
+    ffi::{OsStr, OsString},
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
+
+pub(super) const DEFAULT_DIR: &str = "decisions";
+
+/// Offers the statuses a new record can start with in help and completions.
+///
+/// Any other text parses too, so that creation reports it like invalid JSON input.
+#[derive(Clone)]
+struct CreationStatus;
+impl TypedValueParser for CreationStatus {
+    type Value = String;
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        argument: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<String, clap::Error> {
+        StringValueParser::new().parse_ref(command, argument, value)
+    }
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        let offered = Status::CREATION.map(|status| PossibleValue::new(status.label()));
+        Some(Box::new(offered.into_iter()))
+    }
+}
+
+fn completion_shell() -> impl TypedValueParser<Value = Shell> {
+    PossibleValuesParser::new(["bash", "zsh", "fish"]).try_map(|name| name.parse::<Shell>())
+}
 
 #[derive(Parser)]
 #[command(
@@ -20,8 +51,10 @@ use std::{
 )]
 struct Cli {
     /// Directory containing standalone decision files
-    #[arg(long, global = true, default_value = "decisions")]
+    #[arg(long, global = true, default_value = DEFAULT_DIR)]
     dir: PathBuf,
+    #[arg(skip)]
+    dir_given: bool,
     /// Emit one versioned JSON response, including errors
     #[arg(long, global = true)]
     json: bool,
@@ -68,9 +101,9 @@ enum Command {
     },
     /// Inspect incoming and outgoing relationships
     Relations { id: String },
-    /// Follow a decision through all of its replacements
+    /// Follow a decision to its current replacement, and list what it replaced
     Chain { id: String },
-    /// Report every parse and graph finding (exit 1 if invalid)
+    /// Report every parse and graph finding (exit 1 if invalid), and leftover template text
     Validate,
     /// Format metadata ordering/spacing; preserve comments and the Markdown body
     Fmt {
@@ -92,6 +125,11 @@ enum Command {
         #[arg(long, default_value = "2000", value_parser = clap::value_parser!(u16).range(1..))]
         body_chars: u16,
     },
+    /// Print a shell completion script
+    Completions {
+        #[arg(value_parser = completion_shell())]
+        shell: Shell,
+    },
 }
 
 #[derive(Args)]
@@ -101,8 +139,9 @@ struct New {
     /// Decision date, YYYY-MM-DD; defaults to today in UTC
     #[arg(long, conflicts_with = "from_json")]
     date: Option<String>,
-    #[arg(long, value_enum, conflicts_with = "from_json")]
-    status: Option<Status>,
+    /// Starting status; defaults to proposed
+    #[arg(long, value_parser = CreationStatus, conflicts_with = "from_json")]
+    status: Option<String>,
     /// Repeat for multiple free-form tags
     #[arg(long = "tag", conflicts_with = "from_json")]
     tags: Vec<String>,
@@ -172,6 +211,17 @@ fn related(graph: &Graph, id: &str) -> Vec<Value> {
         .collect()
 }
 
+fn created(directory: &Path, decision: &Decision) -> Value {
+    json!({"decision":decision,"path":directory.join(&decision.file).to_string_lossy()})
+}
+
+fn completions(shell: Shell) -> Result<Value, Error> {
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "vrdx", &mut script);
+    let script = String::from_utf8(script).map_err(|error| Error::new("io", error.to_string()))?;
+    Ok(json!({"shell":shell.to_string(),"script":script.trim_end()}))
+}
+
 fn create_new(cli: &Cli, options: &New) -> Result<(Value, bool), Error> {
     // Global flags supplied before the subcommand need the same conflict check.
     if options.edit && cli.json {
@@ -182,23 +232,26 @@ fn create_new(cli: &Cli, options: &New) -> Result<(Value, bool), Error> {
     }
     if let Some(path) = &options.from_json {
         let decision = super::authoring::from_json(&cli.dir, path)?;
-        return Ok((json!({"decision":decision}), true));
+        return Ok((created(&cli.dir, &decision), true));
     }
     let id = ulid::Ulid::generate().to_string();
     let date = options
         .date
         .clone()
         .unwrap_or_else(|| jiff::Timestamp::now().strftime("%Y-%m-%d").to_string());
-    let body = options
-        .body_file
-        .as_ref()
-        .map_or_else(|| Ok(super::authoring::TEMPLATE.into()), fs::read_to_string)?;
+    let body = options.body_file.as_ref().map_or_else(
+        || Ok(super::authoring::TEMPLATE.into()),
+        |path| super::authoring::read_input(path),
+    )?;
     let metadata = Metadata {
         schema_version: 1,
         id,
         title: options.title.clone().unwrap_or_default(),
         date,
-        status: options.status.unwrap_or(Status::Proposed),
+        status: options
+            .status
+            .as_deref()
+            .map_or(Ok(Status::Proposed), super::new_status)?,
         tags: options.tags.clone(),
         supersedes: vec![],
         superseded_by: vec![],
@@ -210,23 +263,26 @@ fn create_new(cli: &Cli, options: &New) -> Result<(Value, bool), Error> {
     } else {
         super::create(&cli.dir, metadata, &body)?
     };
-    Ok((json!({"decision":decision}), true))
+    Ok((created(&cli.dir, &decision), true))
 }
 
 fn execute(cli: &Cli) -> Result<(Value, bool), Error> {
     match &cli.command {
         Command::Guide => return Ok((super::ai::guide(), true)),
-        Command::Init { dry_run } => return Ok((super::init::run(&cli.dir, *dry_run)?, true)),
-        Command::Prompt { title } => return Ok((super::authoring::prompt(title)?, true)),
+        Command::Init { dry_run } => {
+            return Ok((super::init::run(&cli.dir, cli.dir_given, *dry_run)?, true));
+        }
+        Command::Prompt { title } => return Ok((super::authoring::prompt(title, &cli.dir)?, true)),
         Command::Fmt { check } => return super::formatting::format_collection(&cli.dir, *check),
         Command::New(options) => return create_new(cli, options),
+        Command::Completions { shell } => return Ok((completions(*shell)?, true)),
         _ => {}
     }
     let graph = Graph::load(&cli.dir)?;
     let valid = graph.findings.is_empty();
     if matches!(cli.command, Command::Validate) {
         return Ok((
-            json!({"valid":valid,"records":graph.decisions.len(),"findings":graph.findings}),
+            json!({"valid":valid,"records":graph.decisions.len(),"warnings":super::authoring::warnings(&graph),"findings":graph.findings}),
             valid,
         ));
     }
@@ -251,7 +307,8 @@ fn execute(cli: &Cli) -> Result<(Value, bool), Error> {
             if query.trim().is_empty() {
                 return Err(Error::new("usage", "Search query cannot be empty"));
             }
-            json!({"decisions":ordered(&graph).into_iter().filter(|record| filter.matches(record) && matches(record, &query.to_lowercase(), *field)).map(Decision::summary).collect::<Vec<_>>()})
+            let query = query.to_lowercase();
+            json!({"decisions":ordered(&graph).into_iter().filter(|record| filter.matches(record) && matches(record, &query, *field)).map(Decision::summary).collect::<Vec<_>>()})
         }
         Command::Relations { id } => {
             let decision = graph.resolve(id)?;
@@ -259,9 +316,18 @@ fn execute(cli: &Cli) -> Result<(Value, bool), Error> {
         }
         Command::Chain { id } => {
             let decision = graph.resolve(id)?;
-            let chain = graph.chain(&decision.metadata.id);
-            let terminal = chain.last().and_then(|id| graph.decisions.get(id));
-            json!({"chain":chain.iter().filter_map(|id| graph.decisions.get(id)).map(Decision::summary).collect::<Vec<_>>(),"terminal":terminal.map(Decision::summary)})
+            let id = &decision.metadata.id;
+            let chain: Vec<_> = super::chain(&graph.successors(), id)
+                .into_iter()
+                .filter_map(|id| graph.decisions.get(id))
+                .map(Decision::summary)
+                .collect();
+            let predecessors: Vec<_> = graph
+                .predecessors(id)
+                .into_iter()
+                .map(Decision::summary)
+                .collect();
+            json!({"terminal":chain.last(),"chain":chain,"predecessors":predecessors})
         }
         Command::Context {
             question,
@@ -282,6 +348,7 @@ fn execute(cli: &Cli) -> Result<(Value, bool), Error> {
         | Command::Rebuild
         | Command::Guide
         | Command::Init { .. }
+        | Command::Completions { .. }
         | Command::Dashboard { .. } => {
             return Err(Error::new("usage", "Command was already handled"));
         }
@@ -293,7 +360,14 @@ fn execute(cli: &Cli) -> Result<(Value, bool), Error> {
 pub fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
     let arguments: Vec<_> = arguments.collect();
     let json_output = arguments.iter().any(|arg| arg == "--json");
-    let cli = match Cli::try_parse_from(std::iter::once(OsString::from("vrdx")).chain(arguments)) {
+    let parsed = Cli::command()
+        .try_get_matches_from(std::iter::once(OsString::from("vrdx")).chain(arguments))
+        .and_then(|matches| {
+            let mut cli = Cli::from_arg_matches(&matches)?;
+            cli.dir_given = matches.value_source("dir") == Some(ValueSource::CommandLine);
+            Ok(cli)
+        });
+    let cli = match parsed {
         Ok(cli) => cli,
         Err(error) => {
             let help = matches!(

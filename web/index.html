@@ -4,38 +4,63 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>vrdx — Decision atlas</title>
+  <title>vrdx decisions</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
+  <script src="/map.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to decisions</a>
+  <a class="skip-link" id="skip" href="#main">Skip to decisions</a>
   <aside class="sidebar" aria-label="Collection filters">
-    <a class="brand" href="/" aria-label="vrdx home"><img src="/logo.svg" alt="" width="38" height="38"><span>vrdx<span class="brand-dot">.</span></span></a>
-    <p class="sidebar-subtitle">A place for the why.</p>
-    <div class="collection-label"><span class="tiny-square"></span> LOCAL COLLECTION</div>
-    <nav id="status-filters" aria-label="Filter by status"></nav>
-    <div class="sidebar-section"><h2>Topics</h2><button id="clear-tags" class="text-button" hidden>Clear</button></div>
-    <div id="tag-filters" class="tag-filters"><span class="muted">Loading topics…</span></div>
-    <div class="sidebar-footer"><span class="live-dot"></span><span>Markdown is the source.<br><span class="muted">This view follows your files.</span></span></div>
+    <a class="brand" href="/" aria-label="vrdx home"><img src="/logo.svg" alt="" width="34" height="34"><span>vrdx<span class="brand-dot">.</span></span></a>
+    <nav id="status-filters" class="status-filters" aria-label="Filter by status"></nav>
+    <div class="sidebar-section"><h2>Topics</h2><button id="clear-tags" type="button" class="text-button" hidden>Clear</button></div>
+    <div id="tag-filters" class="tag-filters" role="group" aria-label="Filter by topic"></div>
+    <p id="no-tags" class="muted" hidden>Topics appear when you add tags.</p>
+    <p class="sidebar-footer">Markdown is the source.<br>This view follows your files.</p>
   </aside>
   <main id="main" tabindex="-1">
-    <header class="topbar"><span class="breadcrumb">Workspace <span>/</span> Decisions</span><div class="sync"><label class="theme-control">Theme <select id="theme" aria-label="Color theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><span id="sync-status" role="status">Connecting…</span><button id="refresh" class="icon-button" aria-label="Refresh decisions" title="Refresh decisions">↻</button></div></header>
-    <section class="intro" aria-labelledby="page-title"><div><p class="eyebrow">THE DECISION ATLAS</p><h1 id="page-title">See the <em>connections.</em></h1><p class="intro-copy">Every choice has a story. Explore the decisions that shaped it.</p></div><div class="intro-note"><span class="note-mark">↗</span><p>Ideas become decisions.<br>Decisions become context.</p><span>YOUR PROJECT, IN PERSPECTIVE</span></div></section>
-    <section id="stats" class="stats" aria-label="Collection overview"></section>
+    <header class="topbar">
+      <div class="collection-name"><h1 id="page-title">Decisions</h1><p id="collection-path" class="muted"></p></div>
+      <div class="sync"><span id="sync" class="sync-state"><span class="live-dot" aria-hidden="true"></span><span id="sync-status">Connecting…</span></span><label class="theme-control"><span>Theme</span><select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><button id="refresh" type="button" class="icon-button" aria-label="Refresh decisions" title="Refresh decisions">↻</button></div>
+    </header>
+    <div id="connection" class="notice" role="status" hidden></div>
+    <div id="missing" class="notice" role="status" hidden></div>
     <div id="notice" class="notice" role="status" hidden></div>
-    <section class="collection" aria-label="Decisions">
-      <div class="collection-heading"><div><h2 id="collection-title">All decisions</h2><p id="result-count" class="muted" aria-live="polite">Reading your collection…</p></div><div class="view-switch" role="group" aria-label="View"><button id="graph-view" aria-pressed="true"><span aria-hidden="true">⌘</span> Map</button><button id="cards-view" aria-pressed="false"><span aria-hidden="true">▤</span> Records</button></div></div>
-      <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" autocomplete="off" placeholder="Search titles, reasoning, tags, or IDs…" aria-label="Search decisions"><kbd>/</kbd></label>
-      <div id="active-filters" class="active-filters"></div>
+    <section aria-labelledby="collection-title">
+      <div id="controls" class="controls">
+        <label class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" autocomplete="off" placeholder="Search decisions" aria-label="Search decisions"><kbd aria-hidden="true">/</kbd></label>
+        <div class="view-switch" role="group" aria-label="View"><button id="graph-view" type="button" aria-pressed="true">Map</button><button id="cards-view" type="button" aria-pressed="false">Records</button></div>
+      </div>
+      <div id="summary" class="summary"><h2 id="collection-title">All decisions</h2><p id="result-count" class="muted" aria-live="polite">Reading your collection…</p><div id="active-filters" class="active-filters" role="group" aria-label="Active topics"></div></div>
       <div id="records" class="records" hidden></div>
-      <section id="graph-panel" class="graph-panel" aria-label="Decision relationship map"><div class="graph-toolbar"><div><p id="graph-title">Connections, made visible.</p><span id="graph-hint">Hover to trace connections. Select a decision to explore.</span></div><button id="clear-selection" class="text-button" hidden>← All matches</button></div><div class="edge-legend"><span class="line-key supersedes">Supersedes</span><span class="line-key depends_on">Depends on</span><span class="line-key related_to">Related to</span></div><div id="graph-workspace" class="graph-workspace"><div id="graph-scroll" class="graph-scroll"><div id="graph" class="graph"></div></div><section id="graph-selection" class="graph-selection" aria-label="Selected decision content" tabindex="0" hidden></section></div><div id="status-legend" class="status-legend"></div></section>
+      <div id="graph-panel" class="graph-panel" role="group" aria-label="Decision relationship map" hidden>
+        <div class="graph-toolbar">
+          <button id="clear-selection" type="button" class="back-button" hidden>← All matches</button>
+          <span id="graph-hint"></span>
+          <div class="edge-legend" role="group" aria-label="Line types"><span class="line-key supersedes">Supersedes</span><span class="line-key depends_on">Depends on</span><span class="line-key related_to">Related to</span></div>
+        </div>
+        <div id="graph-workspace" class="graph-workspace">
+          <div id="graph-scroll" class="graph-scroll">
+            <div id="graph" class="graph">
+              <svg id="graph-lines" aria-hidden="true"><defs>
+                <marker id="arrow-supersedes" class="arrow supersedes" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z"/></marker>
+                <marker id="arrow-depends_on" class="arrow depends_on" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z"/></marker>
+              </defs><g id="graph-paths"></g></svg>
+              <div id="graph-nodes"></div>
+            </div>
+            <section id="loose" class="loose" aria-labelledby="loose-title" hidden><h3 id="loose-title"></h3><div id="loose-nodes" class="loose-nodes"></div></section>
+          </div>
+          <section id="graph-selection" class="graph-selection" aria-label="Selected decision" tabindex="0" hidden><div data-part="head"></div><div data-part="body" class="markdown"></div><div data-part="links"></div></section>
+        </div>
+      </div>
+      <div id="more" class="more" hidden><span id="more-count"></span><button id="show-more" type="button" class="secondary-button">Show more</button></div>
       <div id="empty" class="empty" hidden></div>
     </section>
-    <footer class="main-footer"><span>Plain text. Lasting context.</span><span>vrdx · Decision records</span></footer>
   </main>
-  <dialog id="detail" aria-labelledby="detail-title"><div class="detail-topbar"><span>DECISION RECORD</span><button id="close-detail" class="icon-button" aria-label="Close decision">×</button></div><div id="detail-content"></div></dialog>
+  <dialog id="detail" aria-labelledby="detail-title"><div class="detail-topbar"><span>Decision record</span><button id="close-detail" type="button" class="icon-button" aria-label="Close decision">×</button></div><div class="detail-content"><div data-part="head"></div><div data-part="body" class="markdown"></div><div data-part="links"></div><div data-part="suggestions"></div></div></dialog>
   <noscript><p class="notice">Enable JavaScript to explore this collection, or use <code>vrdx list</code> in your terminal.</p></noscript>
 </body>
 </html>

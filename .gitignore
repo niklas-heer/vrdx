@@ -12,3 +12,6 @@
 .vscode/*
 !.vscode/settings.json
 /result
+/website/node_modules/
+/website/.wrangler/
+/.wrangler/

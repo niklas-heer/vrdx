@@ -1,8 +1,8 @@
 //! Conservative metadata formatting; Markdown is an opaque, preserved payload.
 
-use super::{Error, Graph};
+use super::{Decision, Error, Graph};
 use serde_json::{Value, json};
-use std::{fs, io::Write, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 fn canonical(source: &str) -> Result<String, Error> {
     const KEYS: [&str; 10] = [
@@ -45,58 +45,58 @@ fn canonical(source: &str) -> Result<String, Error> {
     Ok(format!("+++\n{document}+++\n{body}"))
 }
 
+/// Format a record's metadata, or return nothing when it already is formatted.
+///
+/// `decision` is the parsed `source`; the result must still describe the same data.
+pub(super) fn formatted(source: &str, decision: &Decision) -> Result<Option<String>, Error> {
+    let formatted = canonical(source)?;
+    if formatted == source {
+        return Ok(None);
+    }
+    let parsed = super::parse(decision.file.clone(), &formatted)?;
+    if parsed.metadata != decision.metadata || parsed.body != decision.body {
+        return Err(Error::new(
+            "invalid_record",
+            format!(
+                "Formatting would change data in {}; no files written.",
+                decision.file
+            ),
+        ));
+    }
+    Ok(Some(formatted))
+}
+
 pub(super) fn format_collection(directory: &Path, check: bool) -> Result<(Value, bool), Error> {
-    let graph = Graph::load(directory)?;
+    let mut sources = BTreeMap::new();
+    let graph = Graph::load_with(directory, |id, source| {
+        sources.insert(id.to_owned(), source);
+    })?;
     graph.require_valid()?;
     let mut prepared = Vec::new();
     // Prepare and validate the entire collection before any replacement.
-    for decision in graph.decisions.values() {
-        let path = directory.join(&decision.file);
-        let metadata = fs::symlink_metadata(&path)?;
-        if !metadata.file_type().is_file() {
-            return Err(Error::new("invalid_file", decision.file.clone()));
-        }
-        let original = fs::read_to_string(&path)?;
-        let parsed = super::parse(decision.file.clone(), &original)?;
-        if parsed.metadata != decision.metadata || parsed.body != decision.body {
-            return Err(Error::new("concurrent_edit", decision.file.clone()));
-        }
-        let formatted = canonical(&original)?;
-        let parsed = super::parse(decision.file.clone(), &formatted)?;
-        if parsed.metadata != decision.metadata || parsed.body != decision.body {
-            return Err(Error::new(
-                "invalid_record",
-                format!(
-                    "Formatting would change data in {}; no files written.",
-                    decision.file
-                ),
-            ));
-        }
-        if original != formatted {
-            prepared.push((
-                decision.file.clone(),
-                path,
-                original,
-                formatted,
-                metadata.permissions(),
-            ));
+    for (id, original) in sources {
+        if let Some(decision) = graph.decisions.get(&id)
+            && let Some(formatted) = formatted(&original, decision)?
+        {
+            let path = directory.join(&decision.file);
+            prepared.push((decision.file.clone(), path, original, formatted));
         }
     }
     prepared.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<_> = prepared.iter().map(|entry| entry.0.clone()).collect();
     if !check {
-        for (file, path, original, formatted, permissions) in prepared {
-            let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-            temp.write_all(formatted.as_bytes())?;
-            temp.as_file().set_permissions(permissions)?;
-            temp.as_file().sync_all()?;
-            if !fs::symlink_metadata(&path)?.file_type().is_file()
-                || fs::read_to_string(&path)? != original
-            {
-                return Err(Error::new("concurrent_edit", file));
+        // An edit made since loading or a read-only file stops the run before the first write.
+        for (file, path, original, _) in &prepared {
+            if !fs::symlink_metadata(path)?.file_type().is_file() {
+                return Err(Error::new("invalid_file", file.clone()));
             }
-            temp.persist(&path)
-                .map_err(|error| Error::new("io", error.to_string()))?;
+            if fs::read_to_string(path)? != *original {
+                return Err(Error::new("concurrent_edit", file.clone()));
+            }
+            super::check_writable(file, path)?;
+        }
+        for (file, path, original, formatted) in prepared {
+            super::replace(&file, &path, &original, &formatted)?;
         }
     }
     let formatted = files.is_empty() || !check;

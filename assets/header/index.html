@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>vrdx</title>
+<style>
+  @font-face {
+    font-family: Bricolage;
+    src: url(bricolage-grotesque.woff2);
+    font-weight: 200 800;
+  }
+  @font-face {
+    font-family: Fraunces;
+    src: url(fraunces.woff2);
+    font-weight: 100 900;
+  }
+
+  /* Position the type and illustration in an 830-unit row, centered vertically. */
+  body {
+    margin: 0;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: calc(100vw / 830);
+    background: #f6f5ef;
+    color: #202a26;
+  }
+  main { margin-left: 54em; }
+  header { display: flex; align-items: center; gap: 5em; margin-left: -15em; }
+  header img { width: 96em; }
+  h1 {
+    margin: 0;
+    font: 735 96em/1 Bricolage;
+    letter-spacing: 0.018em;
+    transform: translateY(-0.043em);
+  }
+  p {
+    margin: 0.31em 0 0;
+    font: 480 35em/1.125 Fraunces;
+    font-variation-settings: "opsz" 34;
+    letter-spacing: -0.012em;
+  }
+  span { color: #187d61; }
+  figure { position: relative; width: 420em; margin: 0 34em 0 0; }
+  figure img {
+    display: block;
+    width: 100%;
+    /* Let the paper behind the print show through the uninked areas. */
+    filter: contrast(1.1) brightness(1.04);
+    mix-blend-mode: multiply;
+  }
+  svg { position: absolute; inset: 0; width: 100%; }
+  @media (max-aspect-ratio: 21/10) {
+    main { margin-left: 61em; }
+    figure { width: 404em; margin-right: 44em; }
+    p { margin-top: 0.5em; font-size: 35em; }
+  }
+</style>
+<main>
+  <header>
+    <img src="../logo.svg" alt="">
+    <h1>vrdx</h1>
+  </header>
+  <p>Keep the decision.<br><span>Keep the why.</span></p>
+</main>
+<figure>
+  <img src="atlas.webp" alt="The pages of an open book rise into mountains. An emerald trail forks and climbs toward a pass.">
+  <svg viewBox="0 0 1536 1024" fill="#187d61" stroke="#f6f5ef">
+    <circle cx="637" cy="505" r="17" fill="#f6f5ef" stroke="#807769" stroke-width="9"/>
+    <circle cx="777" cy="579" r="35" stroke-width="6"/>
+    <circle cx="1048" cy="381" r="28" stroke-width="5"/>
+    <g fill="#f6f5ef" stroke="none">
+      <circle cx="777" cy="579" r="11"/>
+      <circle cx="1048" cy="381" r="9"/>
+    </g>
+  </svg>
+</figure>
+</html>
+<!--
+  atlas.webp is the original illustration compressed at WebP quality 95.
+  Prompt for the built-in image generator:
+
+  A wordless, beautifully composed editorial illustration for a software project, landscape 3:2.
+  An open, unmarked cream book seen from a high oblique angle becomes a mountainous landscape, as if its actual fanned pages are the layered ridges of the mountains.
+  Several sharply pointed peaks rise from its right-hand pages.
+  An emerald green winding trail leads from the foreground of the open pages up into a pass, forking midway: one faint disappearing gray trail, one bold green continuing trail.
+  A small solid warm vermilion sun, sparse tiny dark fir trees for scale.
+  Distinctive mid-century Swiss alpine travel poster, elegant and graphic handmade woodcut print, finely carved ink lines on layered page edges, large solid shapes, limited inks of deep charcoal pine, emerald green #187d61, pale mint, paper ivory and that single red sun.
+  Isolated on perfectly plain untextured ivory paper #f6f5ef, with breathing room all around, see the whole book including its dark ink binding and sharp corners.
+  Art occupies 86% of canvas width.
+  Strong asymmetric silhouette.
+  A printed illustration, no 3D rendering, no photo.
+  Absolutely NO text, glyphs, type, scribbles, logos, symbols, numbers, border, letters, labels or writing of any sort.
+  Pages have only the landscape on them.
+-->

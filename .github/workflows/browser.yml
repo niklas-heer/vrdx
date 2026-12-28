@@ -1,0 +1,50 @@
+name: Browser
+
+# The website and the bundled dashboard, tested in real browsers.
+on:
+  pull_request:
+    paths: &paths
+      - "website/**"
+      - "web/**"
+      - "src/**"
+      - "assets/**"
+      - "CHANGELOG.md"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "mise.toml"
+      - ".github/workflows/browser.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: Website and dashboard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MISE_AUTO_INSTALL: "false"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          version: "2026.9.5"
+          install_args: rust
+          cache: true
+      - run: cargo build --locked
+      - run: npm ci --prefix website --no-fund --no-audit
+      - run: website/node_modules/.bin/playwright install --with-deps chromium webkit
+      - run: mise run test-site
+      - run: mise run test-dashboard
+        if: ${{ !cancelled() }}

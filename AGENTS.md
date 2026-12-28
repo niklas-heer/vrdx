@@ -1,4 +1,3 @@
-<!-- OPENSPEC:END -->
 # Conventions
 
 - `docs/` holds end-user documentation; contributor notes live in `CONTRIBUTING.md` and `docs/releasing.md`. Internal notes, proposals and change tracking go through OpenSpec. Do not add other Markdown notes to the repository.
@@ -19,5 +18,5 @@
 <!-- vrdx:start -->
 ## Decisions
 
-Consequential engineering decisions live in `decisions/` as vrdx records. Before a choice with lasting consequences, run `vrdx context "<question>" --json`. After the user agrees, record it with `vrdx new --from-json - --json` as described by `vrdx guide --json`. The full workflow is in `.agents/skills/vrdx/SKILL.md`.
+Consequential engineering decisions live in `decisions/` as vrdx records. Before a choice with lasting consequences, run `vrdx context "<question>" --json`. After the user agrees, record it with `vrdx new --from-json - --json`. The JSON input and the full workflow are in `.agents/skills/vrdx/SKILL.md`.
 <!-- vrdx:end -->

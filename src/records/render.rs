@@ -1,7 +1,7 @@
 //! Human-readable rendering of the JSON data every command produces.
 
 use serde_json::{Value, json};
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 fn text(value: &Value, key: &str) -> String {
     value
@@ -12,6 +12,10 @@ fn text(value: &Value, key: &str) -> String {
 }
 
 fn decision(value: &Value) -> String {
+    record(value, &text(value, "file"))
+}
+
+fn record(value: &Value, file: &str) -> String {
     let tags = value
         .get("tags")
         .and_then(Value::as_array)
@@ -28,7 +32,7 @@ fn decision(value: &Value) -> String {
         text(value, "status"),
         text(value, "title"),
         text(value, "id"),
-        text(value, "file"),
+        file,
         tags
     );
     if let Some(body) = value
@@ -50,20 +54,15 @@ fn ranked<'a>(data: &'a Value, records: &'a [Value]) -> Vec<&'a Value> {
     let Some(matches) = data.get("matches").and_then(Value::as_array) else {
         return records.iter().collect();
     };
+    let mut remaining: BTreeMap<_, _> = records
+        .iter()
+        .map(|record| (text(record, "id"), record))
+        .collect();
     let mut ordered: Vec<_> = matches
         .iter()
-        .filter_map(|entry| entry.get("id"))
-        .filter_map(|id| records.iter().find(|record| record.get("id") == Some(id)))
+        .filter_map(|entry| remaining.remove(&text(entry, "id")))
         .collect();
-    let rest: Vec<_> = records
-        .iter()
-        .filter(|record| {
-            !ordered
-                .iter()
-                .any(|seen| seen.get("id") == record.get("id"))
-        })
-        .collect();
-    ordered.extend(rest);
+    ordered.extend(remaining.into_values());
     ordered
 }
 
@@ -106,7 +105,7 @@ fn init(data: &Value, output: &mut String) {
     if !candidates.is_empty() {
         let _ = writeln!(
             output,
-            "Existing decision folders to import: {}. Ask your agent to onboard them.",
+            "Existing decision folders found: {}. If they are not imported yet, ask your agent to import them.",
             candidates.join(", ")
         );
     }
@@ -114,6 +113,13 @@ fn init(data: &Value, output: &mut String) {
         let _ = writeln!(
             output,
             "{}/ contains Markdown that is not in vrdx format. Ask your agent to import it.",
+            text(data, "collection")
+        );
+    }
+    if data.get("collection_kept") == Some(&Value::Bool(true)) {
+        let _ = writeln!(
+            output,
+            "Kept the folder named in AGENTS.md: {}/. Pass --dir to change it.",
             text(data, "collection")
         );
     }
@@ -128,25 +134,12 @@ fn init(data: &Value, output: &mut String) {
     }
 }
 
-pub(super) fn human(data: &Value) -> String {
-    let mut output = String::new();
-    if let Some(prompt) = data.get("prompt").and_then(Value::as_str) {
-        return prompt.to_owned();
-    }
-    formatting(data, &mut output);
-    init(data, &mut output);
-    if let Some(guidance) = data.get("guidance").and_then(Value::as_str) {
-        output.push_str(guidance);
-        output.push_str("\n\n");
-    }
-    if let Some(record) = data.get("decision") {
-        output.push_str(&decision(record));
-    }
-    if let Some(suggestions) = data.get("suggestions").and_then(Value::as_array) {
-        if suggestions.is_empty() {
+fn suggestions(data: &Value, output: &mut String) {
+    if let Some(list) = data.get("suggestions").and_then(Value::as_array) {
+        if list.is_empty() {
             output.push_str("No unlinked decisions share tags or significant words.\n");
         }
-        for suggestion in suggestions {
+        for suggestion in list {
             if let Some(record) = suggestion.get("decision") {
                 output.push_str(&decision(record));
             }
@@ -157,6 +150,55 @@ pub(super) fn human(data: &Value) -> String {
             }
         }
     }
+}
+
+fn diagnostics(data: &Value, output: &mut String) {
+    if let Some(valid) = data.get("valid").and_then(Value::as_bool) {
+        output.push_str(if valid {
+            "Collection is valid.\n"
+        } else {
+            "Collection is invalid.\n"
+        });
+    }
+    for (key, prefix) in [("findings", ""), ("warnings", "Warning: ")] {
+        for finding in data
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let _ = writeln!(
+                output,
+                "{prefix}{}: {}: {}",
+                text(finding, "file"),
+                text(finding, "code"),
+                text(finding, "message")
+            );
+            let _ = writeln!(output, "  Fix: {}", text(finding, "hint"));
+        }
+    }
+}
+
+pub(super) fn human(data: &Value) -> String {
+    let mut output = String::new();
+    if let Some(prompt) = data.get("prompt").and_then(Value::as_str) {
+        return prompt.to_owned();
+    }
+    if let Some(script) = data.get("script").and_then(Value::as_str) {
+        return script.to_owned();
+    }
+    formatting(data, &mut output);
+    init(data, &mut output);
+    if let Some(guidance) = data.get("guidance").and_then(Value::as_str) {
+        output.push_str(guidance);
+        output.push_str("\n\n");
+    }
+    if let Some(value) = data.get("decision") {
+        // Only `new` names a path; it includes the collection folder.
+        let path = data.get("path").and_then(Value::as_str);
+        output.push_str(&path.map_or_else(|| decision(value), |path| record(value, path)));
+    }
+    suggestions(data, &mut output);
     for key in ["decisions", "chain", "boundary_decisions"] {
         if let Some(records) = data.get(key).and_then(Value::as_array) {
             if records.is_empty() && key == "decisions" {
@@ -166,6 +208,15 @@ pub(super) fn human(data: &Value) -> String {
                 output.push_str(&decision(record));
                 output.push('\n');
             }
+        }
+    }
+    if let Some(records) = data.get("predecessors").and_then(Value::as_array)
+        && !records.is_empty()
+    {
+        output.push_str("Replaced earlier, oldest first:\n\n");
+        for record in records {
+            output.push_str(&decision(record));
+            output.push('\n');
         }
     }
     if data.get("selection_truncated") == Some(&Value::Bool(true)) {
@@ -199,25 +250,7 @@ pub(super) fn human(data: &Value) -> String {
             );
         }
     }
-    if let Some(valid) = data.get("valid").and_then(Value::as_bool) {
-        output.push_str(if valid {
-            "Collection is valid.\n"
-        } else {
-            "Collection is invalid.\n"
-        });
-    }
-    if let Some(findings) = data.get("findings").and_then(Value::as_array) {
-        for finding in findings {
-            let _ = writeln!(
-                output,
-                "{}: {}: {}",
-                text(finding, "file"),
-                text(finding, "code"),
-                text(finding, "message")
-            );
-            let _ = writeln!(output, "  Fix: {}", text(finding, "hint"));
-        }
-    }
+    diagnostics(data, &mut output);
     if let Some(graph) = data.get("graph") {
         if let Some(records) = graph.get("decisions").and_then(Value::as_object) {
             for record in records.values() {

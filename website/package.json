@@ -1,0 +1,10 @@
+{
+  "name": "vrdx-browser-tests",
+  "private": true,
+  "type": "module",
+  "description": "Test tools for the website and the dashboard; neither ships any npm package.",
+  "devDependencies": {
+    "axe-core": "4.10.3",
+    "playwright": "1.63.0"
+  }
+}
