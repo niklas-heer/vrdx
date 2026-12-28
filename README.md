@@ -217,7 +217,7 @@ JSON
 
 `context` finds records by the words in the question. It adds the decisions they link to and the
 replacements of all these records, so an agent sees what applies today. Links that lead further
-are listed with a title and status only. It matches words, not meaning, and it calls no AI service.
+are listed without an excerpt of their text. It matches words, not meaning, and it calls no AI service.
 
 For an AI chat without command line access, `vrdx prompt "Cache for one minute"` prints a prompt to
 paste. The [AI guide](docs/ai-guide.md) covers the whole workflow.

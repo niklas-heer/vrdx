@@ -7,6 +7,7 @@ recognises; look for the rest. The goal is one record per past decision.
 
 1. List the sources and confirm them with the user, together with the final
    collection folder. If it is not `decisions`, change `folder` in step 5.
+   Write a name that starts with a dash as `./-name`.
    If old files already sit in that folder, `vrdx new` refuses to run there.
    Ask the user whether to move them out with `git mv` in step 5 or to choose
    another folder.

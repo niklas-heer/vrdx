@@ -18,10 +18,10 @@ If bacon fails with a `rustc` version error, your rustup default is too old: run
 
 | Command | Runs |
 | --- | --- |
-| `mise run ci-native` | Every check on your machine except the browser tests, including an installed binary |
+| `mise run ci-native` | Every check on your machine except the website and dashboard tests, including an installed binary |
 | `mise run ci` | The same checks in a Linux container through Dagger |
 | `mise run check`, `clippy`, `test`, `test-doc` | One check at a time |
-| `mise run test-site`, `test-dashboard` | The website and dashboard in a real browser; set up once as in [website/README.md](website/README.md#build-and-test) |
+| `mise run test-site`, `test-dashboard` | The website and dashboard, also in a real browser; set up once as in [website/README.md](website/README.md#build-and-test) |
 | `mise run build` | The optimized binary in `target/release/vrdx` |
 | `mise run bench` | Speed with 1,000 records; reports only |
 | `mise run package` | The Cargo package |
